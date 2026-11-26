@@ -73,6 +73,22 @@ def test_acquisition_uses_hashtextextended_with_canonical_identity():
     assert db.queries[0][1] == {"lock_identity": "fover:sync:fixture_query:global"}
 
 
+def test_blocking_acquisition_waits_with_transaction_scoped_lock():
+    db = FakeDB(acquired=False)
+
+    handle = asyncio.run(
+        acquire_resource_lock(db, "player", "api-football:7", blocking=True)
+    )
+
+    assert handle is not None
+    assert len(db.queries) == 1
+    assert "pg_advisory_xact_lock(" in db.queries[0][0]
+    assert "pg_try_advisory_xact_lock(" not in db.queries[0][0]
+    assert db.queries[0][1] == {"lock_identity": "fover:sync:player:api-football:7"}
+    assert db.commit_calls == 0
+    assert db.rollback_calls == 0
+
+
 def test_contended_lock_returns_none_without_business_transaction_calls():
     db = FakeDB(acquired=False)
 

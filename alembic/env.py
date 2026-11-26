@@ -42,6 +42,8 @@ from app.models import (
     MatchFinalization,
     AllowedLeague,
     LeagueIdentityRecovery,
+    MatchInjury,
+    MatchInjurySyncState,
 )
 
 from sqlalchemy import engine_from_config, pool, MetaData

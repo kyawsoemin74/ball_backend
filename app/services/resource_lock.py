@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 
 _RESOURCE_PREFIX = "fover:sync"
 _ADVISORY_LOCK_SQL = "SELECT pg_try_advisory_xact_lock(hashtextextended(:lock_identity, 0))"
+_BLOCKING_ADVISORY_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:lock_identity, 0))"
 
 
 class ResourceLockAcquisitionError(RuntimeError):
@@ -42,13 +43,23 @@ async def acquire_resource_lock(
     db,
     resource_type: str,
     resource_identity: object,
+    *,
+    blocking: bool = False,
 ) -> ResourceLockHandle | None:
-    """Acquire a transaction-scoped advisory lock; return None only on contention."""
+    """Acquire a transaction-scoped advisory lock, optionally waiting on contention."""
     lock_key = build_resource_identity(resource_type, resource_identity)
     try:
         if not callable(getattr(db, "execute", None)):
             raise TypeError("database session does not provide execute()")
         logger.info("RESOURCE_LOCK_ACQUIRE_ATTEMPT lock_identity=%s", lock_key)
+        if blocking:
+            await db.execute(
+                text(_BLOCKING_ADVISORY_LOCK_SQL),
+                {"lock_identity": lock_key},
+            )
+            logger.info("RESOURCE_LOCK_ACQUIRED lock_identity=%s", lock_key)
+            return ResourceLockHandle(db=db, lock_key=lock_key)
+
         result = await db.execute(
             text(_ADVISORY_LOCK_SQL),
             {"lock_identity": lock_key},

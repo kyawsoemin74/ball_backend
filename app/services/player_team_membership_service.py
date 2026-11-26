@@ -1,3 +1,6 @@
+from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -5,6 +8,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.repositories.player_repository import PlayerRepository
 from app.repositories.player_team_membership_repository import PlayerTeamMembershipRepository
 from app.repositories.team_repository import TeamRepository
+from app.services.resource_lock import acquire_resource_lock, release_resource_lock
+
+
+@asynccontextmanager
+async def _membership_transition_scope(db: AsyncSession) -> AsyncIterator[None]:
+    begin_nested = getattr(db, "begin_nested", None)
+    if callable(begin_nested):
+        async with begin_nested():
+            yield
+    else:
+        yield
 
 
 class PlayerTeamMembershipService:
@@ -52,22 +66,53 @@ class PlayerTeamMembershipService:
             if player is None:
                 skipped += 1
                 continue
-            existing = await self.membership_repository.get_identity(
+
+            lock = await acquire_resource_lock(
                 db,
-                player_id=player.player_id,
-                team_id=team.team_id,
-                provider=provider,
-                valid_from=None,
+                "player",
+                f"{provider}:{player.player_id}",
+                blocking=True,
             )
-            await self.membership_repository.upsert_current_squad_membership(
-                db,
-                player_id=player.player_id,
-                team_id=team.team_id,
-                provider=provider,
-                provider_team_id=provider_team_id,
-            )
-            if existing is None:
+            if lock is None:
+                skipped += 1
+                continue
+            try:
+                async with _membership_transition_scope(db):
+                    current_membership = await self.membership_repository.get_current_membership(
+                        db,
+                        player_id=player.player_id,
+                        provider=provider,
+                    )
+                    target_membership = await self.membership_repository.get_current_membership_by_team(
+                        db,
+                        player_id=player.player_id,
+                        team_id=team.team_id,
+                        provider=provider,
+                    )
+
+                    if target_membership is not None:
+                        continue
+
+                    if current_membership is not None and current_membership.team_id != team.team_id:
+                        await self.membership_repository.close_other_current_memberships(
+                            db,
+                            player_id=player.player_id,
+                            team_id=team.team_id,
+                            provider=provider,
+                        )
+
+                    timestamp = datetime.now(timezone.utc)
+                    await self.membership_repository.upsert_current_squad_membership(
+                        db,
+                        player_id=player.player_id,
+                        team_id=team.team_id,
+                        provider=provider,
+                        provider_team_id=provider_team_id,
+                        valid_from=timestamp,
+                    )
                 created += 1
+            finally:
+                await release_resource_lock(lock)
 
         return {
             "success": True,

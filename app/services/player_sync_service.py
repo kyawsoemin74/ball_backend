@@ -376,6 +376,11 @@ class PlayerSyncService:
             name=name,
             photo=photo,
         )
+        if outcome == "unchanged":
+            # A concurrent writer may persist this same photo after the read above.
+            return {"status": "preserved", "reason": "photo_unchanged"}
+        if outcome not in {"inserted", "updated"}:
+            raise RuntimeError(f"Unexpected squad photo upsert outcome: {outcome!r}")
         return {"status": outcome, "reason": ""}
 
     async def upsert_player(
@@ -384,6 +389,7 @@ class PlayerSyncService:
         player_data: dict,
         *,
         expected_local_player_id: int | None = None,
+        allow_legacy_reuse: bool = True,
     ) -> Player:
         """
         Upsert a single player by (provider, provider_id) through the shared resolver.
@@ -435,11 +441,14 @@ class PlayerSyncService:
             ):
                 raise ValueError("expected local player identity is invalid")
 
+        resolution_kwargs: dict[str, Any] = {"player_data": normalized_player_data}
+        if not allow_legacy_reuse:
+            resolution_kwargs["allow_legacy_reuse"] = False
         resolution = await self.player_identity_resolution_service.resolve_provider_player_identity(
             db,
             provider,
             str(provider_id),
-            player_data=normalized_player_data,
+            **resolution_kwargs,
         )
 
         if resolution.status == "RESOLVED_EXISTING":
@@ -524,6 +533,8 @@ class PlayerSyncService:
                 ],
             )
             result["membership"] = membership_result
+            if membership_result and membership_result.get("success") is False:
+                result["success"] = False
             return result
 
         except Exception as e:

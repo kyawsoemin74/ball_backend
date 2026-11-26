@@ -15,6 +15,14 @@ tests/*
 !tests/test_live_discovery_gate_phase2.py
 !tests/test_phase3d_event_sync.py
 !tests/test_resource_lock.py
+!tests/test_player_team_membership_service.py
+!tests/test_player_team_membership_migration.py
+!tests/test_injury_provider.py
+!tests/test_injury_service.py
+!tests/test_injury_sync_service.py
+!tests/test_injury_sync_api.py
+!tests/test_injury_postgresql_aud02.py
+!tests/test_match_transaction_improvement.py
 !tests/test_odds_lock_alignment.py
 !tests/test_odds_service_myanmar_sync.py
 !tests/test_odds_phase3_hardening.py

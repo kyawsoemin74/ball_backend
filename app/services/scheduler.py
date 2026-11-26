@@ -1,5 +1,6 @@
 import logging
 import time
+from uuid import uuid4
 from datetime import datetime, timezone, timedelta
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MISSED, EVENT_JOB_SUBMITTED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -58,6 +59,14 @@ from app.services.odds_reconciliation import (
 )
 from app.services.resource_lock import run_with_resource_lock
 from app.services.season_identity import normalize_season
+from app.repositories.injury_repository import InjuryRepository
+from app.services.injury_sync_service import (
+    INJURY_REFRESH_MAX_ATTEMPTS,
+    InjurySyncService,
+)
+from app.services.injury_service import InjuryService
+from app.providers.injury_provider import InjuryProvider
+from app.services.base.football_client import FootballAPIClient
 
 logger = logging.getLogger(__name__)
 
@@ -446,6 +455,7 @@ class LiveUpdateScheduler:
         "refresh_events",
         "refresh_statistics",
         "refresh_h2h",
+        "refresh_injuries",
     )
 
     def __init__(self):
@@ -605,6 +615,16 @@ class LiveUpdateScheduler:
             id="refresh_h2h",
             name="Refresh Match H2H",
             max_instances=1,
+        )
+
+        self.scheduler.add_job(
+            self._refresh_injuries_job,
+            trigger=IntervalTrigger(minutes=15),
+            id="refresh_injuries",
+            name="Refresh Fixture Injuries",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=900,
         )
         
         self.scheduler.start()
@@ -2434,6 +2454,158 @@ class LiveUpdateScheduler:
             SCHEDULER_JOB_ERRORS.labels(job="refresh_h2h").inc()
             metrics["duration_seconds"] = round(time.monotonic() - started_at, 3)
             logger.exception("Error in H2H refresh job")
+            return metrics
+
+    async def _refresh_injuries_job(self):
+        execution_id = uuid4().hex
+        started_at_datetime = datetime.now(timezone.utc)
+        started_monotonic = time.monotonic()
+        metrics = {
+            "job_name": "refresh_injuries",
+            "execution_id": execution_id,
+            "started_at": started_at_datetime.isoformat(),
+            "candidate_matches": 0,
+            "attempted": 0,
+            "provider_calls": 0,
+            "succeeded": 0,
+            "empty": 0,
+            "skipped": 0,
+            "failed": 0,
+            "cache_invalidated": 0,
+            "cache_invalidation_failed": 0,
+            "duration_seconds": 0.0,
+            "duration_ms": 0,
+            "execution_status": "SUCCESS",
+        }
+        logger.info(
+            "INJURY_REFRESH_STARTED "
+            "job_name=%s execution_id=%s started_at=%s",
+            "refresh_injuries",
+            execution_id,
+            started_at_datetime.isoformat(),
+        )
+        repository = InjuryRepository()
+        sync_service = InjurySyncService(
+            InjuryService(InjuryProvider(FootballAPIClient())),
+            match_repository=self.match_repository,
+            injury_repository=repository,
+        )
+        persisted_states = {
+            "already_completed",
+            "success",
+            "success_empty",
+            "provider_error",
+            "invalid_response",
+            "identity_error",
+            "not_eligible",
+            "match_not_found",
+        }
+
+        try:
+            async with async_session() as db:
+                now = datetime.now(timezone.utc)
+                candidates = await repository.get_due_refresh_match_ids(
+                    db,
+                    now=now,
+                    limit=INJURY_REFRESH_MAX_ATTEMPTS,
+                )
+                metrics["candidate_matches"] = len(candidates)
+                await db.rollback()
+
+                for local_match_id in candidates:
+                    metrics["attempted"] += 1
+                    try:
+                        result = await sync_service.sync_initial_ingestion(
+                            db,
+                            local_match_id,
+                        )
+                        if result.provider_state is not None:
+                            metrics["provider_calls"] += 1
+
+                        if result.state in persisted_states:
+                            await db.commit()
+                            try:
+                                invalidated = await self.cache_service.delete(
+                                    make_cache_key(
+                                        "match",
+                                        local_match_id,
+                                        "injuries",
+                                    )
+                                )
+                                if not invalidated:
+                                    metrics["cache_invalidation_failed"] += 1
+                                    logger.error(
+                                        "INJURY_CACHE_INVALIDATION_FAILED "
+                                        "job_name=refresh_injuries "
+                                        "execution_id=%s match_id=%s",
+                                        execution_id,
+                                        local_match_id,
+                                    )
+                                else:
+                                    metrics["cache_invalidated"] += 1
+                            except Exception:
+                                metrics["cache_invalidation_failed"] += 1
+                                logger.exception(
+                                    "INJURY_CACHE_INVALIDATION_FAILED "
+                                    "job_name=refresh_injuries "
+                                    "execution_id=%s match_id=%s",
+                                    execution_id,
+                                    local_match_id,
+                                )
+                        else:
+                            await db.rollback()
+
+                        if result.state == "success":
+                            metrics["succeeded"] += 1
+                        elif result.state == "success_empty":
+                            metrics["empty"] += 1
+                        elif result.state in {
+                            "provider_error",
+                            "invalid_response",
+                            "persistence_error",
+                        }:
+                            metrics["failed"] += 1
+                        else:
+                            metrics["skipped"] += 1
+                    except Exception:
+                        await db.rollback()
+                        metrics["failed"] += 1
+                        logger.exception(
+                            "INJURY_REFRESH_FAILED match_id=%s",
+                            local_match_id,
+                        )
+
+            metrics["duration_seconds"] = round(
+                time.monotonic() - started_monotonic,
+                3,
+            )
+            metrics["duration_ms"] = round(
+                (time.monotonic() - started_monotonic) * 1000,
+                2,
+            )
+            metrics["completed_at"] = datetime.now(timezone.utc).isoformat()
+            if metrics["failed"] or metrics["cache_invalidation_failed"]:
+                metrics["execution_status"] = "PARTIAL_SUCCESS"
+            SCHEDULER_JOB_RUNS.labels(job="refresh_injuries").inc()
+            logger.info("INJURY_REFRESH_COMPLETE metrics=%s", metrics)
+            return metrics
+        except Exception:
+            SCHEDULER_JOB_ERRORS.labels(job="refresh_injuries").inc()
+            metrics["duration_seconds"] = round(
+                time.monotonic() - started_monotonic,
+                3,
+            )
+            metrics["duration_ms"] = round(
+                (time.monotonic() - started_monotonic) * 1000,
+                2,
+            )
+            metrics["completed_at"] = datetime.now(timezone.utc).isoformat()
+            metrics["execution_status"] = "FAILED"
+            logger.exception(
+                "INJURY_REFRESH_FAILED "
+                "job_name=refresh_injuries execution_id=%s",
+                execution_id,
+            )
             return metrics
 
 # Global scheduler instance

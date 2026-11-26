@@ -315,5 +315,9 @@ class PlayerMasterRebuildService:
                     metrics["provider_errors"] += 1
                     metrics["failed_teams"].append({"provider_team_id": team_provider_id, "error": str(exc)})
 
-        metrics["success"] = not metrics["failed_teams"] and not metrics["unresolved_players"]
+        metrics["success"] = (
+            not metrics["failed_teams"]
+            and not metrics["unresolved_players"]
+            and metrics["memberships_failed"] == 0
+        )
         return metrics

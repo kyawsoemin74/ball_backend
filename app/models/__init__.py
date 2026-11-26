@@ -34,3 +34,4 @@ from app.models.odds_refresh_state import OddsProviderCooldown, OddsRefreshState
 from app.models.news import News
 from app.models.user import User
 from app.models.auth_session import AuthSession
+from app.models.injury import MatchInjury, MatchInjurySyncState

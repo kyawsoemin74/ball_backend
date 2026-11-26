@@ -94,6 +94,7 @@ class PlayerIdentityResolutionService:
         provider_id: str | int | None,
         *,
         player_data: dict[str, Any] | None = None,
+        allow_legacy_reuse: bool = True,
     ) -> PlayerIdentityResolutionResult:
         """Return an explicit, reusable Player Identity Resolver contract.
 
@@ -144,12 +145,22 @@ class PlayerIdentityResolutionService:
                 player_name=getattr(existing, "name", None),
             )
 
-        # No exact tuple exists. Inspect eligible local candidates only for careful evidence-backed reuse.
+        # No exact tuple exists. Inspect eligible local candidates only when the caller
+        # explicitly permits legacy identity reuse.
         candidates = []
-        if hasattr(self.player_repository, "get_null_provider_candidates"):
-            all_players = await self.player_repository.get_null_provider_candidates(db)
+        if allow_legacy_reuse:
+            if hasattr(self.player_repository, "get_null_provider_candidates"):
+                all_players = (
+                    await self.player_repository.get_null_provider_candidates(db)
+                )
+            else:
+                all_players = (
+                    await self.player_repository.get_all(db)
+                    if hasattr(self.player_repository, "get_all")
+                    else []
+                )
         else:
-            all_players = await self.player_repository.get_all(db) if hasattr(self.player_repository, "get_all") else []
+            all_players = []
         for player in all_players:
             current_provider_id = getattr(player, "provider_id", None)
             # Candidate players are players without provider_id; a null-provider row may be reused only

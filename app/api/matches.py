@@ -2,6 +2,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status, Path, Query
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List, Optional, Dict, Any, Literal
@@ -49,6 +50,9 @@ from app.services.odds_sync_service import (
     SUCCESS,
     VALIDATION_FAILED,
 )
+from app.schemas.injury import InjuryRecordResponse, InjuryResponse
+from app.models.injury import MatchInjury
+from app.repositories.injury_repository import InjuryRepository
 from app.services.odds_reconciliation import (
     COMMIT_CONFIRMED_CACHE_PENDING,
     COMMIT_NOT_APPLIED_STATE,
@@ -56,6 +60,11 @@ from app.services.odds_reconciliation import (
 )
 from app.services.football import football_service, LIVE_STATUSES
 from app.repositories.odds_repository import OddsRepository
+from app.schemas.injury import InjurySyncResponse
+from app.services.injury_sync_service import InjurySyncService
+from app.services.injury_service import InjuryService
+from app.providers.injury_provider import InjuryProvider
+from app.services.base.football_client import FootballAPIClient
 
 router = APIRouter(prefix="/matches", tags=["matches"])
 league_structure_resolver = LeagueStructureResolver()
@@ -243,6 +252,46 @@ async def get_match_by_id(
     return response.model_copy(update=availability_flags)
 
 
+@router.get(
+    "/{match_id}/injuries",
+    response_model=InjuryResponse,
+)
+async def get_match_injuries(
+    match_id: int = Path(..., description="The unique local Match ID", gt=0),
+    db: AsyncSession = Depends(get_db),
+) -> InjuryResponse:
+    match = await _assert_match_allowed(match_id, db)
+    injury_repository = InjuryRepository()
+    records = await injury_repository.get_by_local_match_id(
+        db,
+        match_id,
+        provider="api-football",
+        provider_fixture_id=match.provider_fixture_id,
+    )
+    sync_state = await injury_repository.get_sync_state(
+        db,
+        match_id,
+        "api-football",
+    )
+    if (
+        sync_state is not None
+        and sync_state.provider_fixture_id != match.provider_fixture_id
+    ):
+        sync_state = None
+    serialized = [
+        InjuryRecordResponse.model_validate(record)
+        for record in records
+    ]
+    return InjuryResponse(
+        local_match_id=match_id,
+        sync_status=sync_state.sync_status if sync_state is not None else None,
+        last_success_at=sync_state.last_success_at if sync_state is not None else None,
+        freshness=InjurySyncService.snapshot_freshness(match, sync_state),
+        snapshot_completeness="unknown",
+        records=serialized,
+    )
+
+
 @router.get("/date/{date_val}", response_model=List[MatchDateResponse])
 async def get_matches_by_date(
     date_val: date = Path(..., description="ရက်စွဲအလိုက် ပွဲစဉ်ရှာရန် (Format: YYYY-MM-DD)"),
@@ -374,6 +423,120 @@ async def heartbeat_match(
 
 
 # --- POST/Sync Routes (Grouped Together) ---
+
+@router.post(
+    "/{match_id}/sync/injuries",
+    response_model=InjurySyncResponse,
+    dependencies=[Depends(current_active_admin)],
+)
+async def sync_match_injuries(
+    match_id: int = Path(..., description="The unique local Match ID", gt=0),
+    db: AsyncSession = Depends(get_db),
+) -> InjurySyncResponse:
+    match = await _assert_match_allowed(match_id, db)
+    if match is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Match not found",
+        )
+
+    injury_provider = InjuryProvider(FootballAPIClient())
+    injury_service = InjuryService(injury_provider)
+    sync_service = InjurySyncService(injury_service)
+
+    try:
+        result = await sync_service.sync_initial_ingestion(db, match_id)
+        if result.state in {
+            "already_completed",
+            "success",
+            "success_empty",
+            "provider_error",
+            "invalid_response",
+            "identity_error",
+            "not_eligible",
+            "match_not_found",
+        }:
+            await db.commit()
+        else:
+            await db.rollback()
+    except Exception:
+        await db.rollback()
+        raise
+
+    if result.state in {
+        "success",
+        "success_empty",
+        "already_completed",
+        "provider_error",
+        "invalid_response",
+        "identity_error",
+        "not_eligible",
+    }:
+        try:
+            await CacheService().delete(make_cache_key("match", match_id, "injuries"))
+        except Exception:
+            logger.exception("INJURY_CACHE_INVALIDATION_FAILED match_id=%s", match_id)
+
+    response_payload = InjurySyncResponse(
+        local_match_id=result.local_match_id,
+        provider_fixture_id=result.provider_fixture_id,
+        state=result.state,
+        sync_status=result.sync_status,
+        records_created=result.records_created,
+        provider_state=result.provider_state,
+        next_eligible_at=result.next_eligible_at,
+        freshness=result.freshness,
+        snapshot_completeness=result.complete_snapshot,
+        error_code=result.error_code,
+        error_message=result.error_message,
+    )
+
+    if result.state in {"provider_error", "invalid_response"}:
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content=response_payload.model_dump(mode="json"),
+        )
+    if result.state == "persistence_error":
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content=response_payload.model_dump(mode="json"),
+        )
+    if result.state in {
+        "identity_error",
+        "match_not_found",
+        "not_eligible",
+        "stale_claim",
+    }:
+        http_status = (
+            status.HTTP_404_NOT_FOUND
+            if result.state == "match_not_found"
+            else status.HTTP_409_CONFLICT
+        )
+        return JSONResponse(
+            status_code=http_status,
+            content=response_payload.model_dump(mode="json"),
+        )
+    if result.state in {"lock_conflict", "retry_scheduled"}:
+        return JSONResponse(
+            status_code=(
+                status.HTTP_409_CONFLICT
+                if result.state == "lock_conflict"
+                else status.HTTP_200_OK
+            ),
+            content=response_payload.model_dump(mode="json"),
+        )
+    if result.state not in {
+        "success",
+        "already_completed",
+        "success_empty",
+    }:
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content=response_payload.model_dump(mode="json"),
+        )
+
+    return response_payload
+
 
 @router.post("/sync/{match_id}/h2h", status_code=status.HTTP_200_OK, dependencies=[Depends(current_active_admin)])
 async def refresh_h2h_route(
