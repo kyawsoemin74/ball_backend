@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime
 from typing import Any, Optional
 
 from sqlalchemy import select
@@ -7,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.cache import make_cache_key
 from app.core.config import settings
 from app.models.match import Match
+from app.repositories.player_team_membership_repository import PlayerTeamMembershipRepository
+from app.repositories.team_squad_sync_state_repository import TeamSquadSyncStateRepository
 from app.providers.team_provider import TeamProvider
 from app.repositories.team_repository import TeamRepository
 from app.services.base.football_client import FootballAPIClient
@@ -26,6 +29,8 @@ class TeamService:
         self.team_provider = team_provider or TeamProvider(client)
         self.cache_service = cache_service or CacheService()
         self._team_repository = TeamRepository()
+        self._membership_repository = PlayerTeamMembershipRepository()
+        self._squad_sync_state_repository = TeamSquadSyncStateRepository()
         self.team_sync_service = TeamSyncService(
             cache_service=self.cache_service,
             team_repository=self._team_repository,
@@ -182,42 +187,82 @@ class TeamService:
         return payload
 
     async def get_cached_team_squad(self, db: AsyncSession, team_id: int) -> Optional[dict]:
-        from app.cache import make_cache_key
-
         cache_key = make_cache_key("team", team_id, "squad")
-        cached = await self.cache_service.get_json(cache_key)
-        if cached is not None:
-            return cached
+        try:
+            cached = await self.cache_service.get_json(cache_key)
+        except Exception:
+            logger.warning(
+                "SQUAD_CACHE_READ_FAILED_FALLING_BACK_TO_DATABASE",
+                extra={"team_id": team_id, "cache_key": cache_key},
+                exc_info=True,
+            )
+            cached = None
+        if (
+            isinstance(cached, dict)
+            and cached.get("_cache_source") == "postgres_squad_v1"
+            and isinstance(cached.get("payload"), dict)
+        ):
+            return cached["payload"]
 
         team = await self.team_repository.get_by_id(db, team_id)
-        provider_id = getattr(team, "provider_id", None) if team is not None else None
-        if provider_id is None:
+        if team is None:
             return None
 
-        result = await self.team_provider.get_team_squad(int(provider_id))
-        if not result or "response" not in result or not result["response"]:
-            return {"team_id": team_id, "team_name": None, "players": []}
-
-        team_data = result["response"][0] if isinstance(result["response"], list) else {}
+        state = await self._squad_sync_state_repository.get_by_team_id(db, team_id)
+        if (
+            state is None
+            or state.last_complete_at is None
+            or state.successful_generation <= 0
+        ):
+            return {"error": "squad_not_synced", "team_id": team_id}
+        projection = await self._membership_repository.get_current_squad_projection(
+            db,
+            team_id=team_id,
+            provider=team.provider,
+            generation=state.successful_generation,
+        )
         players = []
-        for player in (team_data.get("players") or []):
-            if isinstance(player, dict):
-                players.append({
-                    "player_id": player.get("id"),
-                    "player_name": player.get("name"),
-                    "age": player.get("age"),
-                    "nationality": player.get("nationality"),
-                    "position": player.get("position"),
-                    "photo": player.get("photo"),
-                })
-
+        for row in projection:
+            try:
+                legacy_player_id = int(row["provider_id"])
+            except (TypeError, ValueError):
+                legacy_player_id = None
+            players.append({
+                "player_id": legacy_player_id,
+                "provider_player_id": str(row["provider_id"]),
+                "local_player_id": row["player_id"],
+                "player_name": row["name"],
+                "age": self._age_from_birth_date(row["birth_date"]),
+                "nationality": row["nationality"],
+                "position": row["position"],
+                "photo": row["photo"],
+            })
         payload = {
             "team_id": team_id,
-            "team_name": team_data.get("team", {}).get("name") if isinstance(team_data.get("team"), dict) else None,
+            "team_name": team.name,
             "players": players,
         }
-        await self.cache_service.set_json(cache_key, payload, settings.REDIS_TTL_TEAM_SQUAD)
+        try:
+            await self.cache_service.set_json(
+                cache_key,
+                {"_cache_source": "postgres_squad_v1", "payload": payload},
+                settings.REDIS_TTL_TEAM_SQUAD,
+            )
+        except Exception:
+            logger.warning(
+                "SQUAD_CACHE_WRITE_FAILED",
+                extra={"team_id": team_id, "cache_key": cache_key},
+                exc_info=True,
+            )
         return payload
+
+    @staticmethod
+    def _age_from_birth_date(birth_date) -> int | None:
+        if birth_date is None:
+            return None
+        birth = birth_date.date() if hasattr(birth_date, "date") else birth_date
+        today = datetime.now().date()
+        return today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
 
     async def get_cached_team_statistics(self, db: AsyncSession, team_id: int, league_id: int, season: int) -> Optional[dict]:
         from app.cache import make_cache_key

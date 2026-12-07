@@ -1,5 +1,5 @@
 from collections import defaultdict
-from typing import Iterable
+from collections.abc import Iterable, Mapping
 
 from app.models.league import League
 
@@ -7,7 +7,12 @@ from app.models.league import League
 class LeagueGroupingService:
     """Builds frontend-ready league groups with featured leagues first."""
 
-    def build_groups(self, leagues: Iterable[League]) -> list[dict]:
+    def build_groups(
+        self,
+        leagues: Iterable[League],
+        current_seasons: Mapping[int, str] | None = None,
+    ) -> list[dict]:
+        current_seasons = current_seasons or {}
         ordered = sorted(
             leagues,
             key=lambda league: (
@@ -19,7 +24,7 @@ class LeagueGroupingService:
         )
 
         featured = [
-            self._serialize(league)
+            self._serialize(league, current_seasons)
             for league in ordered
             if getattr(league, "is_featured", False)
         ]
@@ -55,20 +60,27 @@ class LeagueGroupingService:
                 {
                     "type": "country",
                     "country": country,
-                    "leagues": [self._serialize(league) for league in country_leagues],
+                    "leagues": [
+                        self._serialize(league, current_seasons)
+                        for league in country_leagues
+                    ],
                 }
             )
 
         return groups
 
-    def _serialize(self, league: League) -> dict:
+    def _serialize(
+        self,
+        league: League,
+        current_seasons: Mapping[int, str] | None = None,
+    ) -> dict:
         return {
             "league_id": league.league_id,
             "name": league.name,
             "country": league.country,
             "country_code": getattr(league, "country_code", None),
             "logo": league.logo,
-            "season": league.season,
+            "season": (current_seasons or {}).get(league.league_id),
             "is_featured": bool(getattr(league, "is_featured", False)),
             "display_order": int(getattr(league, "display_order", 999) or 999),
         }

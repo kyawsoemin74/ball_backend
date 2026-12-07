@@ -67,6 +67,7 @@ from app.services.injury_sync_service import (
 from app.services.injury_service import InjuryService
 from app.providers.injury_provider import InjuryProvider
 from app.services.base.football_client import FootballAPIClient
+from app.services.squad_auto_sync_service import SquadAutoSyncService
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,7 @@ FINALIZATION_DUE_BATCH_LIMIT = 10
 DAILY_FIXTURE_SYNC_LOCK_KEY = 9342003
 REPAIR_DAILY_MATCHES_LOCK_KEY = 9342004
 STANDINGS_REFRESH_LOCK_KEY = 9342001
+SQUAD_AUTO_SYNC_LOCK_KEY = 9342005
 _SCHEDULER_ADVISORY_LOCK_CONNECTIONS = "_scheduler_advisory_lock_connections"
 PRE_LIVE_WINDOW = timedelta(minutes=10)
 API_FOOTBALL_PROVIDER = "api-football"
@@ -456,6 +458,7 @@ class LiveUpdateScheduler:
         "refresh_statistics",
         "refresh_h2h",
         "refresh_injuries",
+        "sync_squad_auto",
     )
 
     def __init__(self):
@@ -518,6 +521,35 @@ class LiveUpdateScheduler:
                 exception.__class__.__name__ if exception else "unknown",
                 exc_info=exception,
             )
+
+    async def _sync_squad_auto_job(self) -> dict:
+        if not settings.SQUAD_AUTO_SYNC_ENABLED:
+            return {
+                "success": True,
+                "enabled": False,
+                "processed": 0,
+            }
+
+        async with async_session() as db:
+            acquired = await self._acquire_advisory_lock(
+                db,
+                SQUAD_AUTO_SYNC_LOCK_KEY,
+            )
+            if not acquired:
+                logger.info("SQUAD_AUTO_SYNC_SKIPPED reason=global_lock_not_acquired")
+                return {
+                    "success": True,
+                    "enabled": True,
+                    "processed": 0,
+                    "lock_skipped": True,
+                }
+            try:
+                return await SquadAutoSyncService().run_batch()
+            finally:
+                await self._release_advisory_lock(
+                    db,
+                    SQUAD_AUTO_SYNC_LOCK_KEY,
+                )
         
     def start(self):
         """Start the live update scheduler"""
@@ -625,6 +657,14 @@ class LiveUpdateScheduler:
             max_instances=1,
             coalesce=True,
             misfire_grace_time=900,
+        )
+
+        self.scheduler.add_job(
+            self._sync_squad_auto_job,
+            trigger=IntervalTrigger(seconds=max(60, int(settings.SQUAD_AUTO_SYNC_JOB_INTERVAL_SECONDS))),
+            id="sync_squad_auto",
+            name="Squad Auto Sync",
+            max_instances=1,
         )
         
         self.scheduler.start()

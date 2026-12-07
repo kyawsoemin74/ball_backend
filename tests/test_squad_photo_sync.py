@@ -356,7 +356,7 @@ def _admin_test_app(monkeypatch, db, service_result, *, lock_acquired=True):
     calls = []
 
     class FakeService:
-        async def sync_team_squad_photos(self, current_db, team_id):
+        async def sync_team_squad(self, current_db, team_id):
             assert current_db is db
             calls.append(team_id)
             if isinstance(service_result, Exception):
@@ -379,9 +379,14 @@ def _admin_test_app(monkeypatch, db, service_result, *, lock_acquired=True):
     test_app.dependency_overrides[current_active_admin] = override_admin
     monkeypatch.setattr(
         admin_player_sync,
-        "build_player_master_rebuild_service",
+        "build_player_sync_service",
         lambda: FakeService(),
     )
+    async def fake_cache_delete(key):
+        db.events.append(("cache_delete", key))
+        return True
+
+    monkeypatch.setattr(admin_player_sync, "cache_delete", fake_cache_delete)
     monkeypatch.setattr(admin_player_sync, "run_with_resource_lock", fake_lock)
     return test_app, calls
 
@@ -392,6 +397,7 @@ def test_admin_squad_photo_sync_commits_only_after_service_success(monkeypatch):
         "success": True,
         "team_id": 7,
         "provider_team_id": "123",
+        "outcome": "SUCCESS_COMPLETE",
         "players_collected": 1,
         "photos_inserted": 1,
         "photos_updated": 0,
@@ -407,9 +413,13 @@ def test_admin_squad_photo_sync_commits_only_after_service_success(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert response.json() == result
+    expected = {key: value for key, value in result.items() if value is not None}
+    assert response.json() == expected
     assert calls == [7]
-    assert db.events == ["commit"]
+    assert db.events == [
+        "commit",
+        ("cache_delete", admin_player_sync.make_cache_key("team", 7, "squad")),
+    ]
 
 
 def test_admin_squad_photo_sync_rolls_back_provider_failure(monkeypatch):
@@ -487,6 +497,49 @@ def test_admin_squad_photo_sync_conflict_rolls_back_without_sync(monkeypatch):
     assert response.status_code == 409
     assert calls == []
     assert db.events == ["rollback"]
+
+
+def test_admin_squad_sync_commits_failed_attempt_without_invalidating_cache(monkeypatch):
+    db = FakeHTTPDB()
+    result = {
+        "success": False,
+        "team_id": 7,
+        "provider_team_id": "123",
+        "outcome": "FAILED",
+        "error": "provider unavailable",
+    }
+    test_app, _ = _admin_test_app(monkeypatch, db, result)
+
+    response = TestClient(test_app).post(
+        "/api/admin/players/squad-photos/sync/7"
+    )
+
+    assert response.status_code == 503
+    assert db.events == ["commit"]
+
+
+def test_admin_squad_sync_cache_failure_does_not_undo_committed_memberships(monkeypatch):
+    db = FakeHTTPDB()
+    result = {
+        "success": True,
+        "team_id": 7,
+        "provider_team_id": "123",
+        "outcome": "SUCCESS_COMPLETE",
+        "players_collected": 1,
+        "memberships_created": 1,
+    }
+    test_app, _ = _admin_test_app(monkeypatch, db, result)
+
+    async def failing_delete(_key):
+        raise ConnectionError("Redis unavailable")
+
+    monkeypatch.setattr(admin_player_sync, "cache_delete", failing_delete)
+    response = TestClient(test_app).post(
+        "/api/admin/players/squad-photos/sync/7"
+    )
+
+    assert response.status_code == 200
+    assert db.events == ["commit"]
 
 
 def test_admin_squad_photo_sync_requires_admin_and_positive_team_id():

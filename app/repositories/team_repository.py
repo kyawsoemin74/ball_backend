@@ -3,6 +3,10 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.team import Team
+from app.models.allowed_league import AllowedLeague
+from app.models.league import League
+from app.models.league_season import LeagueSeason
+from app.models.team_squad_sync_state import TeamSquadSyncState
 
 
 class AmbiguousProviderIdentityError(ValueError):
@@ -10,6 +14,80 @@ class AmbiguousProviderIdentityError(ValueError):
 
 
 class TeamRepository:
+    async def is_squad_auto_sync_eligible(
+        self,
+        db: AsyncSession,
+        team_id: int,
+    ) -> bool:
+        result = await db.execute(
+            select(Team.team_id)
+            .join(
+                AllowedLeague,
+                AllowedLeague.league_id == Team.current_league_id,
+            )
+            .join(
+                League,
+                (League.league_id == Team.current_league_id)
+                & (League.provider == "api-football")
+                & (League.provider_id.is_not(None)),
+            )
+            .join(
+                LeagueSeason,
+                (LeagueSeason.league_id == Team.current_league_id)
+                & (LeagueSeason.season == Team.current_season)
+                & (LeagueSeason.current.is_(True)),
+            )
+            .where(Team.team_id == team_id)
+            .where(Team.provider == "api-football")
+            .where(Team.provider_id.is_not(None))
+        )
+        team_id_result = result.scalar_one_or_none()
+        if team_id_result is None:
+            return False
+        team = await self.get_by_id(db, team_id)
+        if team is None:
+            return False
+        provider_id = str(getattr(team, "provider_id", "") or "").strip()
+        return provider_id.isdigit() and int(provider_id) > 0
+
+    async def list_squad_auto_sync_candidates(
+        self,
+        db: AsyncSession,
+    ) -> list[tuple[Team, TeamSquadSyncState | None]]:
+        result = await db.execute(
+            select(Team, TeamSquadSyncState)
+            .join(
+                AllowedLeague,
+                AllowedLeague.league_id == Team.current_league_id,
+            )
+            .join(
+                League,
+                League.league_id == Team.current_league_id,
+            )
+            .join(
+                LeagueSeason,
+                (LeagueSeason.league_id == Team.current_league_id)
+                & (LeagueSeason.season == Team.current_season)
+                & (LeagueSeason.current.is_(True)),
+            )
+            .outerjoin(
+                TeamSquadSyncState,
+                TeamSquadSyncState.team_id == Team.team_id,
+            )
+            .where(Team.provider == "api-football")
+            .where(Team.provider_id.is_not(None))
+            .where(Team.provider_id != "")
+            .where(League.provider == "api-football")
+            .where(League.provider_id.is_not(None))
+            .order_by(Team.team_id.asc())
+        )
+        candidates: list[tuple[Team, TeamSquadSyncState | None]] = []
+        for team, state in result.all():
+            provider_id = str(getattr(team, "provider_id", "") or "").strip()
+            if not provider_id.isdigit() or int(provider_id) <= 0:
+                continue
+            candidates.append((team, state))
+        return candidates
     async def find_by_provider_identity(
         self,
         db: AsyncSession,

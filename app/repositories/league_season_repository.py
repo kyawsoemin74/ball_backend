@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6,6 +8,22 @@ from app.models.league_season import LeagueSeason
 
 
 class LeagueSeasonRepository:
+    async def list_current_by_league_ids(
+        self,
+        db: AsyncSession,
+        league_ids: Iterable[int],
+    ) -> list[LeagueSeason]:
+        ids = set(league_ids)
+        if not ids:
+            return []
+
+        result = await db.execute(
+            select(LeagueSeason)
+            .where(LeagueSeason.league_id.in_(ids))
+            .where(LeagueSeason.current.is_(True))
+        )
+        return list(result.scalars().all())
+
     async def get_by_id(self, db: AsyncSession, season_id: int) -> LeagueSeason | None:
         result = await db.execute(select(LeagueSeason).where(LeagueSeason.id == season_id))
         return result.scalar_one_or_none()
@@ -36,15 +54,18 @@ class LeagueSeasonRepository:
             raise ValueError("LeagueSeason row requires league_id and season")
 
         insert_stmt = pg_insert(LeagueSeason).values(row)
+        conflict_updates = {
+            "provider": insert_stmt.excluded.provider,
+            "provider_id": insert_stmt.excluded.provider_id,
+            "start_date": insert_stmt.excluded.start_date,
+            "end_date": insert_stmt.excluded.end_date,
+        }
+        if isinstance(row.get("current"), bool):
+            conflict_updates["current"] = insert_stmt.excluded.current
+
         upsert_stmt = insert_stmt.on_conflict_do_update(
             index_elements=[LeagueSeason.league_id, LeagueSeason.season],
-            set_={
-                "provider": insert_stmt.excluded.provider,
-                "provider_id": insert_stmt.excluded.provider_id,
-                "start_date": insert_stmt.excluded.start_date,
-                "end_date": insert_stmt.excluded.end_date,
-                "current": insert_stmt.excluded.current,
-            },
+            set_=conflict_updates,
         )
         await db.execute(upsert_stmt)
 

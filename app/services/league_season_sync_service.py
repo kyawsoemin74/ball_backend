@@ -114,7 +114,10 @@ class LeagueSeasonSyncService:
                     and existing.provider_id == row["provider_id"]
                     and self._same_datetime(existing.start_date, row["start_date"])
                     and self._same_datetime(existing.end_date, row["end_date"])
-                    and existing.current == row["current"]
+                    and (
+                        row["current"] is None
+                        or existing.current == row["current"]
+                    )
                 )
                 if metadata_matches:
                     action = "PLANNED_NO_OP"

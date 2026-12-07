@@ -29,6 +29,8 @@ async def get_team_fixtures(team_id: int = Path(..., gt=0), db: AsyncSession = D
 async def get_team_squad(team_id: int = Path(..., gt=0), db: AsyncSession = Depends(get_db)):
     """Get the current squad for a team."""
     result = await football_service.get_team_squad(db, team_id)
+    if result and result.get("error") == "squad_not_synced":
+        raise HTTPException(status_code=503, detail="Squad has not been synchronized")
     if not result or "error" in result:
         raise HTTPException(status_code=404, detail="Squad not found")
     return result

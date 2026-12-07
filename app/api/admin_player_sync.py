@@ -7,10 +7,10 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import current_active_admin
+from app.cache import cache_delete, make_cache_key
 from app.db import get_db
 from app.providers.player_provider import PlayerProvider
 from app.services.football import football_service
-from app.services.player_master_rebuild_service import PlayerMasterRebuildService
 from app.services.player_sync_service import (
     PlayerIdentityResolutionError,
     PlayerSyncService,
@@ -28,46 +28,61 @@ class SquadPhotoSyncResponse(BaseModel):
     success: bool
     team_id: int
     provider_team_id: str
-    players_collected: int
-    photos_inserted: int
-    photos_updated: int
-    existing_photos_preserved: int
-    players_skipped: int
-    invalid_photos: int
-    missing_photos: int
+    outcome: str | None = None
+    generation: int | None = None
+    players_collected: int = 0
+    photos_inserted: int = 0
+    photos_updated: int = 0
+    existing_photos_preserved: int = 0
+    players_skipped: int = 0
+    invalid_photos: int = 0
+    missing_photos: int = 0
+    memberships_created: int = 0
+    memberships_updated: int = 0
+    memberships_closed: int = 0
+    error: str | None = None
 
 
-def build_player_master_rebuild_service() -> PlayerMasterRebuildService:
+def build_player_sync_service() -> PlayerSyncService:
     player_provider = PlayerProvider(football_service.client)
-    player_sync_service = PlayerSyncService(
+    return PlayerSyncService(
         player_provider=player_provider,
         client=football_service.client,
-    )
-    return PlayerMasterRebuildService(
-        league_provider=football_service.league_provider,
-        team_provider=football_service.team_provider,
-        player_provider=player_provider,
-        team_sync_service=football_service.team_sync_service,
-        player_sync_service=player_sync_service,
     )
 
 
 @router.post(
     "/players/squad-photos/sync/{team_id}",
     response_model=SquadPhotoSyncResponse,
+    response_model_exclude_unset=True,
 )
 async def sync_team_squad_photos(
     team_id: int = Path(..., gt=0),
     db: AsyncSession = Depends(get_db),
     _admin=Depends(current_active_admin),
 ) -> dict[str, Any]:
-    """Explicitly sync one team's Squad photos into Player Master."""
-    service = build_player_master_rebuild_service()
+    """Sync one complete Squad into Player Master and current Membership."""
+    service = build_player_sync_service()
 
     async def sync() -> dict[str, Any]:
         try:
-            result = await service.sync_team_squad_photos(db, team_id)
+            result = await service.sync_team_squad(db, team_id)
             await db.commit()
+            if result.get("outcome") in {"SUCCESS_COMPLETE", "SUCCESS_EMPTY"}:
+                cache_key = make_cache_key("team", team_id, "squad")
+                try:
+                    deleted = await cache_delete(cache_key)
+                except Exception:
+                    deleted = False
+                    logger.exception(
+                        "SQUAD_CACHE_INVALIDATION_FAILED",
+                        extra={"team_id": team_id, "cache_key": cache_key},
+                    )
+                if not deleted:
+                    logger.warning(
+                        "SQUAD_CACHE_INVALIDATION_FAILED",
+                        extra={"team_id": team_id, "cache_key": cache_key},
+                    )
             return result
         except Exception:
             await db.rollback()
@@ -127,5 +142,23 @@ async def sync_team_squad_photos(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Squad photo sync already in progress",
+        )
+    if not result.get("success"):
+        outcome = result.get("outcome")
+        if result.get("error") == "team_not_found":
+            raise HTTPException(status_code=404, detail="Team not found")
+        if outcome == "IDENTITY_ERROR":
+            raise HTTPException(
+                status_code=409,
+                detail=result.get("error") or "Squad identity conflict",
+            )
+        if outcome == "PARTIAL":
+            raise HTTPException(
+                status_code=502,
+                detail=result.get("error") or "Squad provider response was incomplete",
+            )
+        raise HTTPException(
+            status_code=503,
+            detail=result.get("error") or "Squad synchronization failed",
         )
     return result

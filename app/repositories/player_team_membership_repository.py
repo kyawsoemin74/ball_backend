@@ -1,9 +1,11 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.player import Player
 from app.models.player_team_membership import PlayerTeamMembership
+from app.models.team import Team
 
 
 class PlayerTeamMembershipRepository:
@@ -61,10 +63,12 @@ class PlayerTeamMembershipRepository:
     ) -> PlayerTeamMembership | None:
         result = await db.execute(
             select(PlayerTeamMembership)
+            .join(Player, Player.player_id == PlayerTeamMembership.player_id)
             .where(
                 PlayerTeamMembership.player_id == player_id,
                 PlayerTeamMembership.team_id == team_id,
                 PlayerTeamMembership.provider == provider,
+                Player.provider == provider,
                 PlayerTeamMembership.is_current.is_(True),
             )
             .order_by(
@@ -73,6 +77,21 @@ class PlayerTeamMembershipRepository:
             )
         )
         return result.scalar_one_or_none()
+
+    async def close_current_membership(
+        self,
+        db: AsyncSession,
+        *,
+        membership: PlayerTeamMembership,
+        closed_at: datetime,
+        end_reason: str,
+    ) -> PlayerTeamMembership:
+        membership.is_current = False
+        membership.valid_to = closed_at
+        membership.end_reason = end_reason
+        membership.updated_at = closed_at
+        await db.flush()
+        return membership
 
     async def upsert_current_squad_membership(
         self,
@@ -83,6 +102,9 @@ class PlayerTeamMembershipRepository:
         provider: str,
         provider_team_id: str,
         valid_from: datetime | None = None,
+        shirt_number: int | None = None,
+        last_observed_at: datetime | None = None,
+        last_seen_generation: int | None = None,
     ) -> PlayerTeamMembership:
         membership = await self.get_current_membership_by_team(
             db,
@@ -101,6 +123,10 @@ class PlayerTeamMembershipRepository:
                 valid_to=None,
                 is_current=True,
                 source="squad",
+                shirt_number=shirt_number,
+                last_observed_at=last_observed_at or timestamp,
+                last_seen_generation=last_seen_generation,
+                end_reason=None,
             )
             db.add(membership)
         else:
@@ -108,26 +134,136 @@ class PlayerTeamMembershipRepository:
             membership.is_current = True
             membership.valid_to = None
             membership.source = "squad"
+            membership.shirt_number = shirt_number
+            membership.last_observed_at = last_observed_at or datetime.now(timezone.utc)
+            membership.last_seen_generation = last_seen_generation
+            membership.end_reason = None
             if membership.valid_from is None:
                 membership.valid_from = valid_from or datetime.now(timezone.utc)
         await db.flush()
         return membership
 
-    async def close_other_current_memberships(
+    async def get_current_memberships_for_team(
         self,
         db: AsyncSession,
         *,
-        player_id: int,
         team_id: int,
         provider: str,
+    ) -> list[PlayerTeamMembership]:
+        result = await db.execute(
+            select(PlayerTeamMembership)
+            .where(
+                PlayerTeamMembership.team_id == team_id,
+                PlayerTeamMembership.provider == provider,
+                PlayerTeamMembership.is_current.is_(True),
+            )
+            .order_by(PlayerTeamMembership.player_id)
+        )
+        return list(result.scalars().all())
+
+    async def initialize_unobserved_memberships(
+        self,
+        db: AsyncSession,
+        *,
+        team_id: int,
+        provider: str,
+        generation: int,
     ) -> None:
         await db.execute(
             update(PlayerTeamMembership)
             .where(
-                PlayerTeamMembership.player_id == player_id,
-                PlayerTeamMembership.team_id != team_id,
+                PlayerTeamMembership.team_id == team_id,
                 PlayerTeamMembership.provider == provider,
                 PlayerTeamMembership.is_current.is_(True),
+                PlayerTeamMembership.last_seen_generation.is_(None),
             )
-            .values(is_current=False, valid_to=func.now(), updated_at=func.now())
+            .values(last_seen_generation=generation)
         )
+
+    async def close_memberships_missing_for_two_generations(
+        self,
+        db: AsyncSession,
+        *,
+        team_id: int,
+        provider: str,
+        generation: int,
+        closed_at: datetime,
+        excluded_player_ids: list[int] | None = None,
+    ) -> int:
+        statement = (
+            update(PlayerTeamMembership)
+            .where(
+                PlayerTeamMembership.team_id == team_id,
+                PlayerTeamMembership.provider == provider,
+                PlayerTeamMembership.is_current.is_(True),
+                PlayerTeamMembership.last_seen_generation <= generation - 2,
+            )
+        )
+        if excluded_player_ids:
+            statement = statement.where(
+                PlayerTeamMembership.player_id.not_in(excluded_player_ids)
+            )
+        statement = statement.values(
+            is_current=False,
+            valid_to=closed_at,
+            end_reason="confirmed_squad_absence",
+            updated_at=closed_at,
+        )
+        result = await db.execute(statement)
+        return int(result.rowcount or 0)
+
+    async def get_last_closed_membership(
+        self,
+        db: AsyncSession,
+        *,
+        player_id: int,
+        provider: str,
+        team_id: int,
+    ) -> PlayerTeamMembership | None:
+        result = await db.execute(
+            select(PlayerTeamMembership)
+            .where(
+                PlayerTeamMembership.player_id == player_id,
+                PlayerTeamMembership.provider == provider,
+                PlayerTeamMembership.is_current.is_(False),
+                PlayerTeamMembership.team_id == team_id,
+                PlayerTeamMembership.end_reason == "confirmed_squad_absence",
+            )
+            .order_by(
+                PlayerTeamMembership.valid_to.desc(),
+                PlayerTeamMembership.player_team_membership_id.desc(),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def get_current_squad_projection(
+        self,
+        db: AsyncSession,
+        *,
+        team_id: int,
+        provider: str,
+        generation: int,
+    ) -> list[dict]:
+        result = await db.execute(
+            select(
+                Player.player_id,
+                Player.provider_id,
+                Player.name,
+                Player.birth_date,
+                Player.nationality,
+                Player.position,
+                Player.photo,
+                Team.name.label("team_name"),
+            )
+            .select_from(PlayerTeamMembership)
+            .join(Player, Player.player_id == PlayerTeamMembership.player_id)
+            .join(Team, Team.team_id == PlayerTeamMembership.team_id)
+            .where(
+                PlayerTeamMembership.team_id == team_id,
+                PlayerTeamMembership.provider == provider,
+                PlayerTeamMembership.is_current.is_(True),
+                PlayerTeamMembership.last_seen_generation == generation,
+            )
+            .order_by(Player.name, Player.player_id)
+        )
+        return [dict(row._mapping) for row in result.all()]

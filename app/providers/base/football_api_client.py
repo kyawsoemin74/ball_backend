@@ -16,6 +16,14 @@ class ProviderRequestDiagnostic:
 class FootballAPIClient(Protocol):
 	async def get(self, path: str, params: Optional[dict] = None, timeout: float = 30.0) -> Optional[dict]:
 		...
+	async def get_with_metadata(
+		self,
+		path: str,
+		params: Optional[dict] = None,
+		timeout: float = 30.0,
+		retries: int = 2,
+	):
+		...
 
 	async def post(self, path: str, params: Optional[dict] = None, timeout: float = 30.0) -> Optional[dict]:
 		...

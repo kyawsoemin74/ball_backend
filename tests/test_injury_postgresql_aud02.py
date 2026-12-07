@@ -43,9 +43,9 @@ def async_engine():
             1,
         )
     parsed_url = make_url(database_url)
-    if parsed_url.database != "fover_aud02_test":
+    if parsed_url.database != "fover_injury_audit_test":
         raise RuntimeError(
-            "INJURY_AUD02_TEST_DATABASE_URL must target fover_aud02_test"
+            "INJURY_AUD02_TEST_DATABASE_URL must target fover_injury_audit_test"
         )
     return create_async_engine(database_url, future=True)
 
@@ -102,6 +102,15 @@ async def cleanup_owned_rows(engine, match_id, league_id):
         await db.execute(
             text("DELETE FROM leagues WHERE league_id=:league_id"),
             {"league_id": league_id},
+        )
+        await db.execute(
+            text(
+                "DELETE FROM match_injuries "
+                "WHERE provider='api-football' "
+                "AND provider_player_id='phase15-player' "
+                "AND provider_team_id='phase15-team' "
+                "AND local_match_id IS NULL"
+            )
         )
         await db.commit()
 
@@ -899,7 +908,7 @@ def scenario_postgresql_match_deletion_preserves_injury_history():
     async def run():
         async with engine.connect() as db:
             database_name = await db.execute(text("SELECT current_database()"))
-            assert database_name.scalar_one() == "fover_aud02_test"
+            assert database_name.scalar_one() == "fover_injury_audit_test"
 
         match_id, fixture_id, league_id = new_test_ids()
         await seed_match(engine, match_id, fixture_id, league_id)

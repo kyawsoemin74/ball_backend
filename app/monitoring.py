@@ -130,6 +130,60 @@ PROVIDER_RETRIES = Counter(
     ["method", "path"],
 )
 
+SQUAD_AUTO_SYNC_ELIGIBLE = Gauge(
+    "fover_squad_auto_sync_eligible_teams",
+    "Eligible Teams for Squad Auto Sync",
+)
+SQUAD_AUTO_SYNC_BACKLOG = Gauge(
+    "fover_squad_auto_sync_backlog_teams",
+    "Current pending Squad Auto Sync backlog",
+)
+SQUAD_AUTO_SYNC_OVERDUE = Gauge(
+    "fover_squad_auto_sync_overdue_teams",
+    "Overdue Squad snapshot Teams",
+)
+SQUAD_AUTO_SYNC_NEVER_SYNCED = Gauge(
+    "fover_squad_auto_sync_never_synced_teams",
+    "Never-synchronized eligible Teams",
+)
+SQUAD_AUTO_SYNC_RETRY_WAITING = Gauge(
+    "fover_squad_auto_sync_retry_waiting_teams",
+    "Squad snapshot Teams waiting for retry",
+)
+SQUAD_AUTO_SYNC_RUNNING = Gauge(
+    "fover_squad_auto_sync_running_teams",
+    "Squad snapshot Teams with active claims",
+)
+SQUAD_AUTO_SYNC_SHORTFALL = Gauge(
+    "fover_squad_auto_sync_capacity_shortfall",
+    "Daily Squad throughput shortfall",
+)
+SQUAD_AUTO_SYNC_DAILY_REMAINING = Gauge(
+    "fover_squad_auto_sync_daily_remaining_capacity",
+    "Remaining daily Squad Team capacity",
+)
+SQUAD_AUTO_SYNC_COMPLETE = Counter(
+    "fover_squad_auto_sync_complete_total",
+    "Successful complete or empty Squad snapshots",
+)
+SQUAD_AUTO_SYNC_FAILED = Counter(
+    "fover_squad_auto_sync_failed_total",
+    "Failed or partial Squad snapshot attempts",
+    ["failure_category"],
+)
+SQUAD_AUTO_SYNC_PROVIDER_ATTEMPTS = Counter(
+    "fover_squad_auto_sync_provider_attempts_total",
+    "Physical Provider HTTP attempts for Squad snapshots",
+)
+SQUAD_AUTO_SYNC_HTTP_429 = Counter(
+    "fover_squad_auto_sync_http_429_total",
+    "HTTP 429 responses observed by Squad Auto Sync",
+)
+SQUAD_AUTO_SYNC_STALE_CLAIMS = Counter(
+    "fover_squad_auto_sync_stale_claims_total",
+    "Expired or stale Squad claims recovered",
+)
+
 metrics_router = APIRouter()
 
 

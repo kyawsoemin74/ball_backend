@@ -167,8 +167,12 @@ class LeagueIdentityRecoveryService:
                 await self.recovery_repository.mark_resolved(db, record, PROVIDER, provider_id, now)
                 await db.commit()
                 try:
-                    await self.cache_service.delete(make_cache_key("league", league_id))
-                    await self.cache_service.delete(make_cache_key("leagues_grouped"))
+                    await self.cache_service.delete(
+                        make_cache_key("league_response_v2", league_id)
+                    )
+                    await self.cache_service.delete(
+                        make_cache_key("leagues_grouped_v2")
+                    )
                 except Exception:
                     logger.exception("LEAGUE_IDENTITY_CACHE_INVALIDATION_FAILED league_id=%s", league_id)
                 return {

@@ -64,6 +64,8 @@ async def get_team_squad_v2(
     db: AsyncSession = Depends(get_db),
 ):
     payload = await football_service.get_team_squad(db, team_id)
+    if payload and payload.get("error") == "squad_not_synced":
+        raise HTTPException(status_code=503, detail="Squad has not been synchronized")
     if not payload or "error" in payload:
         raise HTTPException(status_code=404, detail="Squad not found")
 
@@ -72,14 +74,10 @@ async def get_team_squad_v2(
         provider_player_id = item.get("provider_player_id") or item.get("player_id")
         if provider_player_id is None:
             continue
-        provider_player_id = str(provider_player_id)
-        master = await player_repository.get_by_provider_id(
-            db, provider_player_id, "api-football"
-        )
         players.append({
             **item,
-            "player_id": master.player_id if master is not None else None,
-            "provider_player_id": provider_player_id,
+            "player_id": item.get("local_player_id"),
+            "provider_player_id": str(provider_player_id),
         })
     return {**payload, "players": players}
 

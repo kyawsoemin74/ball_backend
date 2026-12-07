@@ -17,7 +17,7 @@ from app.services.league_season_sync_service import LeagueSeasonSyncService
 logger = logging.getLogger(__name__)
 
 _LEAGUE_POST_COMMIT_CACHE_KEYS = "_league_post_commit_cache_keys"
-_LEAGUES_GROUPED_CACHE_KEY = make_cache_key("leagues_grouped")
+_LEAGUES_GROUPED_CACHE_KEY = make_cache_key("leagues_grouped_v2")
 
 
 @event.listens_for(Session, "after_commit")
@@ -62,7 +62,7 @@ class LeagueSyncService:
         db: AsyncSession,
         league_id: int,
     ) -> None:
-        key = make_cache_key("league", league_id)
+        key = make_cache_key("league_response_v2", league_id)
         sync_session = getattr(db, "sync_session", None)
         if sync_session is None:
             # Unit-test fakes may not expose SQLAlchemy session internals.

@@ -16,6 +16,7 @@ from app.repositories.league_repository import LeagueRepository
 from app.services.football import football_service
 from app.services.resource_lock import run_with_resource_lock
 from app.services.league_grouping_service import LeagueGroupingService
+from app.services.league_read_service import LeagueReadService
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -38,7 +39,7 @@ async def get_league_top_scorers(
 async def get_grouped_leagues(db: AsyncSession = Depends(get_db)):
     """Return leagues in a frontend-friendly, ordered, grouped structure."""
     allowed_ids = await AllowedLeagueRepository().get_allowed_ids(db)
-    cache_key = make_cache_key("leagues_grouped")
+    cache_key = make_cache_key("leagues_grouped_v2")
     cached = await cache_get_json(cache_key)
     if cached is not None:
         if not allowed_ids:
@@ -48,28 +49,54 @@ async def get_grouped_leagues(db: AsyncSession = Depends(get_db)):
             filtered_leagues = [league for league in group.get("leagues", []) if league.get("league_id") in allowed_ids]
             if filtered_leagues:
                 filtered.append({**group, "leagues": filtered_leagues})
+        league_ids = {
+            int(league["league_id"])
+            for group in filtered
+            for league in group["leagues"]
+        }
+        current_seasons = await LeagueReadService().get_current_seasons(
+            db,
+            league_ids,
+        )
+        for group in filtered:
+            for league in group["leagues"]:
+                league["season"] = current_seasons.get(int(league["league_id"]))
         return filtered
 
     leagues = await LeagueRepository().get_all_leagues(db, allowed_ids)
-    payload = LeagueGroupingService().build_groups(leagues)
+    current_seasons = await LeagueReadService().get_current_seasons(
+        db,
+        {int(league.league_id) for league in leagues},
+    )
+    payload = LeagueGroupingService().build_groups(leagues, current_seasons)
     await cache_set_json(cache_key, payload, settings.REDIS_TTL_LEAGUE_TEAM)
     return payload
 
 @router.get("/{league_id}", response_model=LeagueSchema)
 async def get_league_details(league_id: int, db: AsyncSession = Depends(get_db)):
     """Get league details, caching in DB and Redis"""
-    cache_key = make_cache_key("league", league_id)
+    cache_key = make_cache_key("league_response_v2", league_id)
     cached = await cache_get_json(cache_key)
     allowed_ids = await AllowedLeagueRepository().get_allowed_ids(db)
     if cached is not None:
         if league_id not in allowed_ids:
             raise HTTPException(status_code=404, detail="League not found")
+        current_seasons = await LeagueReadService().get_current_seasons(
+            db,
+            {league_id},
+        )
+        cached["season"] = current_seasons.get(league_id)
         return cached
 
     league = await LeagueRepository().get_by_id(db, league_id, allowed_ids)
     if league:
         logger.info(f"League {league_id} fetched from DB")
         payload = LeagueSchema.from_orm(league).dict()
+        current_seasons = await LeagueReadService().get_current_seasons(
+            db,
+            {int(league.league_id)},
+        )
+        payload["season"] = current_seasons.get(int(league.league_id))
         await cache_set_json(cache_key, payload, settings.REDIS_TTL_LEAGUE_TEAM)
         return payload
 
@@ -86,6 +113,11 @@ async def get_league_details(league_id: int, db: AsyncSession = Depends(get_db))
     await db.commit()
     logger.info(f"League {league_id} fetched from API and cached")
     payload = LeagueSchema.from_orm(upserted_league).dict()
+    current_seasons = await LeagueReadService().get_current_seasons(
+        db,
+        {int(upserted_league.league_id)},
+    )
+    payload["season"] = current_seasons.get(int(upserted_league.league_id))
     await cache_set_json(cache_key, payload, settings.REDIS_TTL_LEAGUE_TEAM)
     return payload
 

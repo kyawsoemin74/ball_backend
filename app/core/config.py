@@ -41,6 +41,17 @@ class Settings(BaseSettings):
     POST_KICKOFF_MAX_WINDOW_MINUTES: int = 60
     GOOGLE_CLIENT_ID: str
     SCHEDULER_ENABLED: bool = True
+    SQUAD_AUTO_SYNC_ENABLED: bool = False
+    SQUAD_AUTO_SYNC_REFRESH_DAYS: int = 7
+    SQUAD_AUTO_SYNC_JOB_INTERVAL_SECONDS: int = 3600
+    SQUAD_AUTO_SYNC_BATCH_SIZE: int = 50
+    SQUAD_AUTO_SYNC_OPERATIONAL_DAILY_CAPACITY: int = 50
+    SQUAD_AUTO_SYNC_CATCH_UP_DAYS: int = 7
+    SQUAD_AUTO_SYNC_RETRY_SHARE: float = 0.20
+    SQUAD_AUTO_SYNC_MAX_RETRIES: int = 5
+    SQUAD_AUTO_SYNC_BASE_RETRY_SECONDS: int = 900
+    SQUAD_AUTO_SYNC_MAX_RETRY_SECONDS: int = 86400
+    SQUAD_AUTO_SYNC_LEASE_SECONDS: int = 900
 
     # Upload settings for admin and public image storage
     NEWS_UPLOAD_DIR: str = "/var/www/fover/uploads/news"

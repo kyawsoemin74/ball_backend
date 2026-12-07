@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,23 +31,31 @@ from app.monitoring import MonitoringMiddleware, metrics_router, refresh_depende
 from app.services.notification import notification_worker
 from app.services.socket_service import broker as redis_broker
 from app.services.resource_lock import ResourceLockAcquisitionError
+from app.services.league_read_service import (
+    CurrentSeasonIntegrityError,
+    MultipleCurrentSeasonsError,
+)
 
 log_level_name = os.getenv("LOG_LEVEL", "INFO").upper()
 log_level = getattr(logging, log_level_name, logging.INFO)
 logging.basicConfig(level=log_level)
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.notification_worker_task = asyncio.create_task(notification_worker.start())
+    if settings.APP_ENV.lower() != "test":
+        app.state.notification_worker_task = asyncio.create_task(
+            notification_worker.start()
+        )
 
     try:
         yield
     finally:
-        await notification_worker.stop()
         if hasattr(app.state, "notification_worker_task"):
+            await notification_worker.stop()
             app.state.notification_worker_task.cancel()
             try:
                 await app.state.notification_worker_task
@@ -73,6 +82,48 @@ async def resource_lock_acquisition_error_handler(
     return JSONResponse(
         status_code=503,
         content={"detail": "Resource lock unavailable"},
+    )
+
+
+@app.exception_handler(CurrentSeasonIntegrityError)
+async def current_season_integrity_error_handler(
+    request: Request,
+    exc: CurrentSeasonIntegrityError,
+) -> JSONResponse:
+    diagnostics = {
+        "error_code": exc.code,
+        "league_id": exc.league_id,
+        "endpoint": request.url.path,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    if isinstance(exc, MultipleCurrentSeasonsError):
+        diagnostics.update(
+            {
+                "current_count": exc.current_count,
+                "season_values": exc.seasons,
+                "record_ids": exc.record_ids,
+            }
+        )
+    else:
+        diagnostics.update(
+            {
+                "record_id": exc.record_id,
+                "invalid_field": exc.invalid_field,
+                "safe_reason": exc.safe_reason,
+            }
+        )
+    logger.error(
+        "LEAGUE_CURRENT_SEASON_INTEGRITY_ERROR",
+        extra=diagnostics,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": {
+                "error_code": exc.code,
+                "message": "Current season data is inconsistent",
+            }
+        },
     )
 
 
@@ -116,7 +167,8 @@ app.include_router(matches_v2_router, prefix="/api/v2")
 
 @app.on_event("startup")
 async def start_websocket_broker() -> None:
-    app.state.websocket_broker_task = asyncio.create_task(redis_broker.start())
+    if settings.APP_ENV.lower() != "test":
+        app.state.websocket_broker_task = asyncio.create_task(redis_broker.start())
 
 
 @app.on_event("shutdown")

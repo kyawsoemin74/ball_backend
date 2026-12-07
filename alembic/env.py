@@ -27,6 +27,8 @@ from app.models import (
     Team, 
     Country,
     Player,
+    PlayerTeamMembership,
+    TeamSquadSyncState,
     Venue,
     Coach,
     Standings, 

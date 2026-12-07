@@ -8,8 +8,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.player import Player
 from app.providers.player_provider import PlayerProvider
 from app.repositories.player_repository import PlayerRepository
+from app.repositories.player_team_membership_repository import (
+    PlayerTeamMembershipRepository,
+)
+from app.repositories.team_repository import TeamRepository
+from app.repositories.player_team_transfer_evidence_repository import (
+    PlayerTeamTransferEvidenceRepository,
+)
+from app.repositories.team_squad_sync_state_repository import TeamSquadSyncStateRepository
 from app.services.player_identity_resolution_service import PlayerIdentityResolutionService
-from app.services.player_team_membership_service import PlayerTeamMembershipService
+from app.services.player_team_membership_service import (
+    PlayerMembershipIdentityConflict,
+    PlayerTeamMembershipService,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +51,8 @@ class PlayerSyncService:
         membership_service: Optional[PlayerTeamMembershipService] = None,
         player_identity_resolution_service: Optional[PlayerIdentityResolutionService] = None,
         client: Any | None = None,
+        team_repository: TeamRepository | None = None,
+        squad_sync_state_repository: TeamSquadSyncStateRepository | None = None,
     ) -> None:
         if player_provider is not None:
             self.player_provider = player_provider
@@ -53,8 +66,17 @@ class PlayerSyncService:
         self.player_identity_resolution_service = player_identity_resolution_service or PlayerIdentityResolutionService(
             player_repository=self.player_repository,
         )
+        self.team_repository = team_repository or TeamRepository()
+        self.squad_sync_state_repository = (
+            squad_sync_state_repository or TeamSquadSyncStateRepository()
+        )
+        self.transfer_evidence_repository = PlayerTeamTransferEvidenceRepository()
         self.membership_service = membership_service or PlayerTeamMembershipService(
             player_repository=self.player_repository,
+            team_repository=self.team_repository,
+            membership_repository=PlayerTeamMembershipRepository(),
+            evidence_repository=self.transfer_evidence_repository,
+            squad_sync_state_repository=self.squad_sync_state_repository,
         )
 
     def normalize_squad_player(self, squad_player: dict) -> dict:
@@ -454,13 +476,15 @@ class PlayerSyncService:
         if resolution.status == "RESOLVED_EXISTING":
             existing = await self.player_repository.get_by_provider_id(db, str(provider_id), provider)
             if existing is None:
-                raise RuntimeError(f"Resolver reported existing player but none was found for provider={provider} provider_id={provider_id}")
+                raise PlayerIdentityResolutionError(
+                    "Resolver reported existing player but none was found for exact provider identity"
+                )
             try:
                 existing_player_id = int(existing.player_id)
                 resolved_player_id = int(resolution.local_player_id)
             except (TypeError, ValueError) as exc:
-                raise RuntimeError(
-                    f"Resolved player identity conflict for provider={provider} provider_id={provider_id}"
+                raise PlayerIdentityResolutionError(
+                    "Resolved Player identity is invalid"
                 ) from exc
             if (
                 getattr(existing, "provider", None) != provider
@@ -471,8 +495,8 @@ class PlayerSyncService:
                     and existing_player_id != expected_local_player_id
                 )
             ):
-                raise RuntimeError(
-                    f"Resolved player identity conflict for provider={provider} provider_id={provider_id}"
+                raise PlayerIdentityResolutionError(
+                    "Resolved Player identity conflicts with the exact provider identity"
                 )
             if normalized_player_data.get("name") is None:
                 normalized_player_data["name"] = getattr(existing, "name", None)
@@ -487,59 +511,279 @@ class PlayerSyncService:
                 raise ValueError("name is required for new Player Master records")
             return await self.player_repository.upsert_one(db, normalized_player_data)
 
-        raise ValueError(f"Player identity resolution failed: {resolution.status} ({resolution.reason or resolution.evidence or 'unknown reason'})")
+        raise PlayerIdentityResolutionError(
+            "Player identity resolution failed: "
+            f"{resolution.status} ({resolution.reason or resolution.evidence or 'unknown reason'})"
+        )
 
     async def sync_team_squad(
-        self, db: AsyncSession, team_id: int
+        self,
+        db: AsyncSession,
+        team_id: int,
+        snapshot: dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
-        """
-        Sync all players from a team squad.
-        
-        Fetches /players/squads for team and creates/updates all players.
-        """
-        try:
-            squad_response = await self.player_provider.get_team_squad(team_id)
+        """Synchronize one complete provider Squad into Player and Membership rows."""
+        from datetime import datetime, timezone
 
-            if not squad_response or "response" not in squad_response:
-                return {"success": False, "error": "No squad data from provider"}
+        attempted_at = datetime.now(timezone.utc)
+        team = await self.team_repository.get_by_id(db, team_id)
+        if team is None:
+            return {
+                "success": False,
+                "outcome": "IDENTITY_ERROR",
+                "team_id": team_id,
+                "error": "team_not_found",
+            }
 
-            teams_data = squad_response.get("response", [])
-            if not teams_data:
-                return {"success": False, "error": "Empty squad response"}
-
-            # Extract players from first team in response
-            team_data = teams_data[0] if isinstance(teams_data, list) else {}
-            squad_players = team_data.get("players", [])
-
-            if not squad_players:
-                return {"success": True, "created": 0, "updated": 0, "message": "No players in squad"}
-
-            # Normalize all players
-            normalized_players = []
-            for squad_player in squad_players:
-                normalized = self.normalize_squad_player(squad_player)
-                if normalized and normalized.get("provider_id"):
-                    normalized_players.append(normalized)
-
-            # Upsert all
-            result = await self.ensure_players_exist(db, normalized_players)
-            membership_result = await self.membership_service.record_current_squad(
+        provider = str(getattr(team, "provider", "") or "").strip().casefold()
+        provider_team_id = str(getattr(team, "provider_id", "") or "").strip()
+        if provider != "api-football" or not provider_team_id.isdigit() or int(provider_team_id) <= 0:
+            await self.squad_sync_state_repository.record_attempt(
                 db,
-                provider_team_id=team_id,
-                provider_player_ids=[
-                    player["provider_id"]
-                    for player in normalized_players
-                    if player.get("provider_id")
-                ],
+                team_id=team_id,
+                outcome="IDENTITY_ERROR",
+                attempted_at=attempted_at,
+                error_code="invalid_team_identity",
             )
-            result["membership"] = membership_result
-            if membership_result and membership_result.get("success") is False:
-                result["success"] = False
-            return result
+            return {
+                "success": False,
+                "outcome": "IDENTITY_ERROR",
+                "team_id": team_id,
+                "error": "invalid_team_identity",
+            }
 
-        except Exception as e:
-            logger.error(f"Error syncing team squad for team {team_id}: {e}")
-            return {"success": False, "error": str(e)}
+        try:
+            if snapshot is None:
+                snapshot = await self.player_provider.collect_team_squad(int(provider_team_id))
+        except Exception as exc:
+            logger.exception(
+                "PLAYER_SQUAD_COLLECTION_FAILED team_id=%s provider_team_id=%s",
+                team_id,
+                provider_team_id,
+            )
+            await self.squad_sync_state_repository.record_attempt(
+                db,
+                team_id=team_id,
+                outcome="FAILED",
+                attempted_at=attempted_at,
+                error_code=type(exc).__name__,
+            )
+            return {
+                "success": False,
+                "outcome": "FAILED",
+                "team_id": team_id,
+                "provider_team_id": provider_team_id,
+                "error": type(exc).__name__,
+            }
+
+        outcome = snapshot.get("outcome") if isinstance(snapshot, dict) else None
+        if outcome not in {
+            "SUCCESS_COMPLETE",
+            "SUCCESS_EMPTY",
+            "PARTIAL",
+            "FAILED",
+            "IDENTITY_ERROR",
+        }:
+            outcome = "PARTIAL"
+        if (
+            not isinstance(snapshot, dict)
+            or str(snapshot.get("team_provider_id", "")) != provider_team_id
+        ):
+            outcome = "IDENTITY_ERROR"
+
+        if outcome not in {"SUCCESS_COMPLETE", "SUCCESS_EMPTY"}:
+            error = snapshot.get("error") if isinstance(snapshot, dict) else None
+            await self.squad_sync_state_repository.record_attempt(
+                db,
+                team_id=team_id,
+                outcome=outcome,
+                attempted_at=attempted_at,
+                error_code=str(error or outcome)[:100],
+            )
+            return {
+                "success": False,
+                "outcome": outcome,
+                "team_id": team_id,
+                "provider_team_id": provider_team_id,
+                "error": error,
+            }
+
+        raw_players = snapshot.get("players")
+        if not isinstance(raw_players, list):
+            outcome = "PARTIAL"
+            await self.squad_sync_state_repository.record_attempt(
+                db,
+                team_id=team_id,
+                outcome=outcome,
+                attempted_at=attempted_at,
+                error_code="invalid_player_collection",
+            )
+            return {
+                "success": False,
+                "outcome": outcome,
+                "team_id": team_id,
+                "provider_team_id": provider_team_id,
+                "error": "invalid_player_collection",
+            }
+        if (outcome == "SUCCESS_EMPTY" and raw_players) or (
+            outcome == "SUCCESS_COMPLETE" and not raw_players
+        ):
+            outcome = "IDENTITY_ERROR"
+            await self.squad_sync_state_repository.record_attempt(
+                db,
+                team_id=team_id,
+                outcome=outcome,
+                attempted_at=attempted_at,
+                error_code="snapshot_outcome_mismatch",
+            )
+            return {
+                "success": False,
+                "outcome": outcome,
+                "team_id": team_id,
+                "provider_team_id": provider_team_id,
+                "error": "snapshot_outcome_mismatch",
+            }
+
+        normalized_players = []
+        seen_provider_ids: set[str] = set()
+        for raw_player in raw_players:
+            normalized = self.normalize_squad_player(raw_player)
+            provider_player_id = str(normalized.get("provider_id") or "").strip()
+            if (
+                not provider_player_id.isdigit()
+                or int(provider_player_id) <= 0
+                or not str(normalized.get("name") or "").strip()
+                or provider_player_id in seen_provider_ids
+            ):
+                outcome = "IDENTITY_ERROR"
+                await self.squad_sync_state_repository.record_attempt(
+                    db,
+                    team_id=team_id,
+                    outcome=outcome,
+                    attempted_at=attempted_at,
+                    error_code="invalid_or_duplicate_player_identity",
+                )
+                return {
+                    "success": False,
+                    "outcome": outcome,
+                    "team_id": team_id,
+                    "provider_team_id": provider_team_id,
+                    "error": "invalid_or_duplicate_player_identity",
+                }
+            seen_provider_ids.add(provider_player_id)
+            normalized_players.append((raw_player, normalized))
+
+        state = await self.squad_sync_state_repository.get_by_team_id(db, team_id)
+        generation = int(state.successful_generation) + 1 if state is not None else 1
+        observed_at = datetime.now(timezone.utc)
+        membership_rows = []
+        photo_counts = {
+            "photos_inserted": 0,
+            "photos_updated": 0,
+            "existing_photos_preserved": 0,
+            "players_skipped": 0,
+            "invalid_photos": 0,
+            "missing_photos": 0,
+        }
+
+        try:
+            async with db.begin_nested():
+                for raw_player, normalized in normalized_players:
+                    provider_player_id = normalized["provider_id"]
+                    existing = await self.player_repository.get_by_provider_id(
+                        db,
+                        provider_player_id,
+                        provider,
+                    )
+                    photo = self._normalize_photo_url(normalized.get("photo"))
+                    if normalized.get("photo") not in (None, "") and photo is None:
+                        photo_counts["invalid_photos"] += 1
+                    elif normalized.get("photo") in (None, ""):
+                        photo_counts["missing_photos"] += 1
+
+                    player = await self.upsert_player(db, normalized)
+                    if existing is None and photo is not None:
+                        photo_counts["photos_inserted"] += 1
+                    elif existing is not None and photo is not None and existing.photo != photo:
+                        photo_counts["photos_updated"] += 1
+                    elif existing is not None and photo is None and existing.photo:
+                        photo_counts["existing_photos_preserved"] += 1
+
+                    number = raw_player.get("number")
+                    if isinstance(number, bool):
+                        shirt_number = None
+                    elif isinstance(number, int) and number >= 0:
+                        shirt_number = number
+                    elif isinstance(number, str) and number.strip().isdigit():
+                        shirt_number = int(number.strip())
+                    else:
+                        shirt_number = None
+                    membership_rows.append({
+                        "player_id": int(player.player_id),
+                        "provider_id": provider_player_id,
+                        "shirt_number": shirt_number,
+                    })
+
+                membership_result = await self.membership_service.record_complete_squad(
+                    db,
+                    team_id=team_id,
+                    provider_team_id=provider_team_id,
+                    players=membership_rows,
+                    generation=generation,
+                    observed_at=observed_at,
+                    provider=provider,
+                )
+                state = await self.squad_sync_state_repository.record_success(
+                    db,
+                    team_id=team_id,
+                    outcome=outcome,
+                    attempted_at=attempted_at,
+                    completed_at=observed_at,
+                    player_count=len(membership_rows),
+                )
+        except (
+            MultipleResultsFound,
+            PlayerIdentityResolutionError,
+            PlayerMembershipIdentityConflict,
+        ) as exc:
+            outcome = "IDENTITY_ERROR"
+            await self.squad_sync_state_repository.record_attempt(
+                db,
+                team_id=team_id,
+                outcome=outcome,
+                attempted_at=attempted_at,
+                error_code=type(exc).__name__,
+            )
+            return {
+                "success": False,
+                "outcome": outcome,
+                "team_id": team_id,
+                "provider_team_id": provider_team_id,
+                "error": str(exc),
+            }
+
+        return {
+            "success": True,
+            "outcome": outcome,
+            "team_id": team_id,
+            "provider_team_id": provider_team_id,
+            "generation": state.successful_generation,
+            "players_collected": len(membership_rows),
+            "provider_attempt_count": (
+                snapshot.get("provider_attempt_count")
+                if isinstance(snapshot, dict)
+                else None
+            ),
+            "page_count": (
+                snapshot.get("page_count")
+                if isinstance(snapshot, dict)
+                else None
+            ),
+            **photo_counts,
+            "memberships_created": membership_result["created"],
+            "memberships_updated": membership_result["updated"],
+            "memberships_closed": membership_result["closed"],
+        }
 
     async def sync_fixture_lineups(
         self, db: AsyncSession, fixture_id: int

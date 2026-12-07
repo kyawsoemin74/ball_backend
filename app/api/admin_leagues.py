@@ -19,6 +19,7 @@ from app.schemas.league import (
 from app.services.allowed_league_service import AllowedLeagueService
 from app.services.cache_service import CacheService
 from app.services.football import football_service
+from app.services.league_read_service import LeagueReadService
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -51,9 +52,11 @@ async def register_league(
             await db.commit()
             try:
                 await service.cache_service.delete(
-                    make_cache_key("league", league.league_id)
+                    make_cache_key("league_response_v2", league.league_id)
                 )
-                await service.cache_service.delete(make_cache_key("leagues_grouped"))
+                await service.cache_service.delete(
+                    make_cache_key("leagues_grouped_v2")
+                )
             except Exception:
                 logger.exception(
                     "League registration cache invalidation failed",
@@ -72,7 +75,6 @@ async def register_league(
             )
         else:
             response.status_code = status.HTTP_200_OK
-        return league
     except ValueError as exc:
         await db.rollback()
         raise HTTPException(
@@ -105,6 +107,14 @@ async def register_league(
             detail="League registration failed",
         ) from exc
 
+    current_seasons = await LeagueReadService().get_current_seasons(
+        db,
+        {int(league.league_id)},
+    )
+    result = LeagueRegistrationResponse.from_orm(league).dict()
+    result["season"] = current_seasons.get(int(league.league_id))
+    return result
+
 
 @router.get("/allowed-leagues", dependencies=[Depends(get_current_active_admin)])
 async def get_allowed_leagues(db: AsyncSession = Depends(get_db)):
@@ -129,7 +139,7 @@ async def create_allowed_league(
         )
         await db.commit()
         if created:
-            await CacheService().delete(make_cache_key("leagues_grouped"))
+            await CacheService().delete(make_cache_key("leagues_grouped_v2"))
         else:
             response.status_code = status.HTTP_200_OK
     except ValueError as exc:
@@ -201,12 +211,18 @@ async def patch_admin_league(
     await db.refresh(league)
     try:
         cache_service = CacheService()
-        await cache_service.delete(make_cache_key("league", league_id))
-        await cache_service.delete(make_cache_key("leagues_grouped"))
+        await cache_service.delete(make_cache_key("league_response_v2", league_id))
+        await cache_service.delete(make_cache_key("leagues_grouped_v2"))
     except Exception:
         logger.exception(
             "League metadata cache invalidation failed",
             extra={"league_id": league_id},
         )
 
-    return league
+    current_seasons = await LeagueReadService().get_current_seasons(
+        db,
+        {int(league.league_id)},
+    )
+    result = LeagueSchema.from_orm(league).dict()
+    result["season"] = current_seasons.get(int(league.league_id))
+    return result

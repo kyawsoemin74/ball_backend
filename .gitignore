@@ -36,3 +36,10 @@ tests/*
 !tests/test_lineup_service_sync.py
 !tests/test_player_identity_resolution_service.py
 !tests/test_squad_photo_sync.py
+!tests/test_player_provider_squad_snapshot.py
+!tests/test_team_squad_membership_migration.py
+!tests/test_squad_membership_sync.py
+!tests/test_team_squad_postgres_reads.py
+!tests/test_league_read_service.py
+!tests/test_league_current_season_api.py
+!tests/test_league_cache_versioning.py

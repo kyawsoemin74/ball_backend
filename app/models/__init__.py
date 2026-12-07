@@ -5,6 +5,8 @@ from app.models.team import Team
 from app.models.country import Country
 from app.models.player import Player
 from app.models.player_team_membership import PlayerTeamMembership
+from app.models.player_team_transfer_evidence import PlayerTeamTransferEvidence
+from app.models.team_squad_sync_state import TeamSquadSyncState
 from app.models.venue import Venue
 from app.models.referee import Referee
 from app.models.coach import Coach
