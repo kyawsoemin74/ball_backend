@@ -68,6 +68,10 @@ from app.services.injury_service import InjuryService
 from app.providers.injury_provider import InjuryProvider
 from app.services.base.football_client import FootballAPIClient
 from app.services.squad_auto_sync_service import SquadAutoSyncService
+from app.services.provider_request_context import provider_request_context_for_scheduler
+from app.services.provider_usage_daily_aggregation_service import (
+    recover_recent_provider_usage_daily,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -459,6 +463,7 @@ class LiveUpdateScheduler:
         "refresh_h2h",
         "refresh_injuries",
         "sync_squad_auto",
+        "aggregate_provider_usage_daily",
     )
 
     def __init__(self):
@@ -522,6 +527,7 @@ class LiveUpdateScheduler:
                 exc_info=exception,
             )
 
+    @provider_request_context_for_scheduler("sync_squad_auto")
     async def _sync_squad_auto_job(self) -> dict:
         if not settings.SQUAD_AUTO_SYNC_ENABLED:
             return {
@@ -550,6 +556,20 @@ class LiveUpdateScheduler:
                     db,
                     SQUAD_AUTO_SYNC_LOCK_KEY,
                 )
+
+    async def _aggregate_provider_usage_daily_job(self) -> dict:
+        try:
+            result = await recover_recent_provider_usage_daily()
+            SCHEDULER_JOB_RUNS.labels(job="aggregate_provider_usage_daily").inc()
+            return result
+        except Exception:
+            SCHEDULER_JOB_ERRORS.labels(job="aggregate_provider_usage_daily").inc()
+            logger.exception("DAILY_USAGE_AGGREGATION_JOB_FAILED")
+            return {
+                "success": False,
+                "updated": 0,
+                "lock_skipped": False,
+            }
         
     def start(self):
         """Start the live update scheduler"""
@@ -665,6 +685,16 @@ class LiveUpdateScheduler:
             id="sync_squad_auto",
             name="Squad Auto Sync",
             max_instances=1,
+        )
+
+        self.scheduler.add_job(
+            self._aggregate_provider_usage_daily_job,
+            trigger=CronTrigger(hour=0, minute=10, timezone=timezone.utc),
+            id="aggregate_provider_usage_daily",
+            name="Aggregate Daily Provider Usage",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
         )
         
         self.scheduler.start()
@@ -906,6 +936,7 @@ class LiveUpdateScheduler:
 
         return metrics
 
+    @provider_request_context_for_scheduler("finalize_due_matches")
     async def _finalize_due_matches_job(self) -> dict[str, int]:
         SCHEDULER_JOB_RUNS.labels(job="finalize_due_matches").inc()
         try:
@@ -1048,6 +1079,7 @@ class LiveUpdateScheduler:
         ]
         return ordinary_due + missing_due[:MISSING_MATCH_VERIFICATION_LIMIT]
 
+    @provider_request_context_for_scheduler("sync_live_matches")
     async def _sync_live_matches_job(self):
         """Job function to sync live matches"""
         try:
@@ -1155,6 +1187,7 @@ class LiveUpdateScheduler:
             logger.error(f"Error in live sync job: {e}")
             # Continue running even if one job fails
 
+    @provider_request_context_for_scheduler("recover_league_identities")
     async def _recover_league_identities_job(self):
         now = datetime.now(timezone.utc)
         metrics = {"selected": 0, "resolved": 0, "retryable": 0, "failed": 0}
@@ -1187,6 +1220,7 @@ class LiveUpdateScheduler:
             logger.exception("LEAGUE_IDENTITY_RECOVERY_JOB_FAILED metrics=%s", metrics)
             return metrics
 
+    @provider_request_context_for_scheduler("sync_daily_fixtures")
     async def _sync_daily_fixtures_job(self):
         """Job function to sync all fixtures for the current day"""
         try:
@@ -1235,6 +1269,7 @@ class LiveUpdateScheduler:
             SCHEDULER_JOB_ERRORS.labels(job="sync_daily_fixtures").inc()
             logger.error(f"Error in daily sync job: {e}")
 
+    @provider_request_context_for_scheduler("repair_daily_matches")
     async def _repair_daily_matches_job(self):
         """Job function to repair live/stuck matches by re-syncing yesterday and today."""
         try:
@@ -1302,6 +1337,7 @@ class LiveUpdateScheduler:
             SCHEDULER_JOB_ERRORS.labels(job="repair_daily_matches").inc()
             logger.error(f"Error in daily repair sync job: {e}")
 
+    @provider_request_context_for_scheduler("refresh_odds")
     async def _refresh_odds_job(self):
         metrics = {
             "eligible_matches": 0,
@@ -1699,6 +1735,7 @@ class LiveUpdateScheduler:
             pairs.add((int(league_id), season_value))
         return sorted(pairs)
 
+    @provider_request_context_for_scheduler("refresh_standings")
     async def _refresh_standings_job(self):
         metrics = {
             "processed_pairs": 0,
@@ -1888,6 +1925,7 @@ class LiveUpdateScheduler:
         )
         return [int(row[0]) for row in result.all()]
 
+    @provider_request_context_for_scheduler("refresh_lineups")
     async def _refresh_lineups_job(self):
         metrics = {
             "candidate_matches": 0,
@@ -2027,6 +2065,7 @@ class LiveUpdateScheduler:
         elapsed_seconds = (now_utc - last_sync_at).total_seconds()
         return elapsed_seconds >= EVENT_REFRESH_INTERVAL_SECONDS
 
+    @provider_request_context_for_scheduler("refresh_events")
     async def _refresh_events_job(self):
         metrics = {
             "active_matches": 0,
@@ -2118,6 +2157,7 @@ class LiveUpdateScheduler:
             logger.exception("Error in active events refresh job")
             return metrics
 
+    @provider_request_context_for_scheduler("refresh_statistics")
     async def _refresh_statistics_job(self):
         metrics = {
             "active_matches": 0,
@@ -2197,6 +2237,7 @@ class LiveUpdateScheduler:
             logger.exception("Error in active statistics refresh job")
             return metrics
 
+    @provider_request_context_for_scheduler("refresh_h2h")
     async def _refresh_h2h_job(self):
         metrics = {
             "candidate_matches": 0,
@@ -2496,6 +2537,7 @@ class LiveUpdateScheduler:
             logger.exception("Error in H2H refresh job")
             return metrics
 
+    @provider_request_context_for_scheduler("refresh_injuries")
     async def _refresh_injuries_job(self):
         execution_id = uuid4().hex
         started_at_datetime = datetime.now(timezone.utc)

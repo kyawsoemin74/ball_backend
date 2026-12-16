@@ -216,8 +216,11 @@ class PlayerTeamTransferEvidenceRepository:
         db: AsyncSession,
         *,
         now: datetime,
+        player_ids: list[int] | None = None,
     ) -> int:
-        result = await db.execute(
+        if player_ids is not None and not player_ids:
+            return 0
+        statement = (
             update(PlayerTeamTransferEvidence)
             .where(
                 PlayerTeamTransferEvidence.status == PENDING,
@@ -231,6 +234,11 @@ class PlayerTeamTransferEvidenceRepository:
                 updated_at=now,
             )
         )
+        if player_ids is not None:
+            statement = statement.where(
+                PlayerTeamTransferEvidence.player_id.in_(player_ids)
+            )
+        result = await db.execute(statement)
         await db.flush()
         return int(result.rowcount or 0)
 

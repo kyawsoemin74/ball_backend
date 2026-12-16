@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache import make_cache_key
 from app.core.security import get_current_active_admin
+from app.api.deps import provider_request_context_manual_dependency
 from app.db import get_db
 from app.models.league import League
 from app.schemas.league import (
@@ -21,7 +22,9 @@ from app.services.cache_service import CacheService
 from app.services.football import football_service
 from app.services.league_read_service import LeagueReadService
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[Depends(provider_request_context_manual_dependency)],
+)
 logger = logging.getLogger(__name__)
 
 

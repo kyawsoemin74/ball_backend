@@ -1,0 +1,237 @@
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+python -m alembic current --verbose
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+python -m alembic heads
+python -m alembic current
+python -m alembic history
+python -m alembic upgrade head
+python -m alembic upgrade c3d4e5f6a7b8
+python -m alembic heads
+python -m alembic current
+python -m alembic history | findstr d8a7f6e5d4c3
+python -m alembic upgrade f1a2b3c4d5e
+python -m alembic current
+python -m alembic heads
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic upgrade head
+docker exec fover_postgres pg_dump -U user -d fover_db -Fc -f /tmp/fover_db_before_reset.dump
+docker exec fover_postgres pg_dump -U user -d fover_db -Fc -f /tmp/fover_db_before_reset.dump
+docker exec fover_postgres psql -U user -d fover_db -c "\dt"
+docker exec fover_postgres psql -U user -d fover_db -P pager=off -c "SELECT tc.table_name AS child_table, kcu.column_name AS child_column, ccu.table_name AS parent_table, ccu.column_name AS parent_column FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_name=kcu.constraint_name AND tc.table_schema=kcu.table_schema JOIN information_schema.constraint_column_usage ccu ON tc.constraint_name=ccu.constraint_name AND tc.table_schema=ccu.table_schema WHERE tc.constraint_type='FOREIGN KEY' AND tc.table_schema='public' ORDER BY ccu.table_name, tc.table_name;"
+docker exec fover_postgres psql -U user -d fover_db -P pager=off -c "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY table_name;"
+docker exec fover_postgres psql -U user -d fover_db -P pager=off -c "SELECT 'countries' AS table_name, COUNT(*) FROM countries UNION ALL SELECT 'leagues',COUNT(*) FROM leagues UNION ALL SELECT 'league_seasons',COUNT(*) FROM league_seasons UNION ALL SELECT 'teams',COUNT(*) FROM teams UNION ALL SELECT 'players',COUNT(*) FROM players UNION ALL SELECT 'player_team_memberships',COUNT(*) FROM player_team_memberships UNION ALL SELECT 'matches',COUNT(*) FROM matches UNION ALL SELECT 'match_events',COUNT(*) FROM match_events UNION ALL SELECT 'match_lineups',COUNT(*) FROM match_lineups UNION ALL SELECT 'match_statistics',COUNT(*) FROM match_statistics UNION ALL SELECT 'standings',COUNT(*) FROM standings UNION ALL SELECT 'odds',COUNT(*) FROM odds UNION ALL SELECT 'allowed_leagues',COUNT(*) FROM allowed_leagues UNION ALL SELECT 'league_identity_recovery',COUNT(*) FROM league_identity_recovery;"
+docker exec fover_postgres psql -U user -d fover_db -v ON_ERROR_STOP=1 -c "BEGIN; DELETE FROM analytics_match_lineups; DELETE FROM analytics_match_odds_snapshots; DELETE FROM analytics_match_team_statistics; DELETE FROM analytics_team_season_standings; DELETE FROM lineup_refresh_state; DELETE FROM match_events; DELETE FROM match_lineup_finalization; DELETE FROM match_lineups; DELETE FROM match_statistics; DELETE FROM missing_lineup_identities; DELETE FROM odds; DELETE FROM match_h2h; DELETE FROM standings; DELETE FROM player_team_memberships; DELETE FROM matches; DELETE FROM league_identity_recovery; DELETE FROM league_seasons; DELETE FROM allowed_leagues; DELETE FROM players; DELETE FROM teams; DELETE FROM referees; DELETE FROM venues; DELETE FROM coaches; DELETE FROM leagues; COMMIT;"
+docker exec fover_postgres psql -U user -d fover_db -P pager=off -c "SELECT 'leagues' AS table_name,COUNT(*) FROM leagues UNION ALL SELECT 'league_seasons',COUNT(*) FROM league_seasons UNION ALL SELECT 'teams',COUNT(*) FROM teams UNION ALL SELECT 'players',COUNT(*) FROM players UNION ALL SELECT 'matches',COUNT(*) FROM matches UNION ALL SELECT 'allowed_leagues',COUNT(*) FROM allowed_leagues UNION ALL SELECT 'countries',COUNT(*) FROM countries;"
+docker exec fover_postgres psql -U user -d fover_db -P pager=off -c "SELECT country_id, name, code FROM countries ORDER BY country_id;"
+docker exec fover_postgres psql -U user -d fover_db -v ON_ERROR_STOP=1 -c "DELETE FROM countries;"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT COUNT(*) AS countries_remaining FROM countries;"
+docker exec fover_postgres psql -U user -d fover_db -P pager=off -c "SELECT league_id, provider, provider_id, name, country, country_code, type, national, country_id FROM leagues ORDER BY league_id;"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT COUNT(*) AS total_leagues, COUNT(provider_id) AS with_provider_id, COUNT(*) - COUNT(provider_id) AS without_provider_id FROM leagues;"
+docker exec fover_postgres psql -U user -d fover_db -P pager=off -c "SELECT league_id AS local_id, provider_id, name AS league_name, country FROM leagues WHERE provider_id IS NOT NULL ORDER BY league_id;"
+docker exec fover_postgres psql -U user -d fover_db -P pager=off -c "SELECT l.league_id AS local_id, l.provider_id, l.name AS league_name, l.country, l.country_id, c.name AS country_master FROM leagues l LEFT JOIN countries c ON c.country_id=l.country_id ORDER BY l.league_id;"
+docker exec fover_postgres psql -U fover_user -d fover_db -c "SELECT COUNT(*) AS leagues FROM leagues; SELECT COUNT(*) AS countries FROM countries; SELECT COUNT(*) AS league_seasons FROM league_seasons;"
+docker exec fover_postgres env | Select-String "POSTGRES"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT COUNT(*) AS leagues FROM leagues; SELECT COUNT(*) AS countries FROM countries; SELECT COUNT(*) AS league_seasons FROM league_seasons;"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT id, username, email, role, is_active FROM users;"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT id, username, email, role, is_active FROM users ORDER BY id;"
+pg_dump "postgresql://[REDACTED]@[REDACTED]" -t users --data-only --column-inserts | docker exec -i fover_postgres psql -U user -d fover_db
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT id, username, email, role, is_active FROM users ORDER BY id;"
+docker exec fover_postgres psql -U user -d fover_db -c "\d+ leagues"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT * FROM leagues LIMIT 1;"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT COUNT(*) AS allowed_leagues FROM allowed_leagues;"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT current_database();"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT COUNT(*) AS leagues FROM leagues; SELECT COUNT(*) AS countries FROM countries; SELECT COUNT(*) AS league_seasons FROM league_seasons; SELECT COUNT(*) AS teams FROM teams; SELECT COUNT(*) AS matches FROM matches;"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT inet_server_addr(), inet_server_port(), current_database();"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT inet_server_addr(), inet_server_port(), current_database(), current_user;"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT COUNT(*) AS leagues FROM leagues; SELECT COUNT(*) AS countries FROM countries; SELECT COUNT(*) AS league_seasons FROM league_seasons; SELECT COUNT(*) AS teams FROM teams; SELECT COUNT(*) AS matches FROM matches;"
+docker exec fover_api python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/openapi.json').status)"
+docker exec fover_api python -c "import inspect; from app.main import app; print('docs_url=', app.docs_url); print('redoc_url=', app.redoc_url); print('openapi_url=', app.openapi_url)"
+docker exec fover_api python -c "import app.main as m; import app.core.config as c; print(c.settings.ENABLE_API_DOCS, m.app.docs_url, m.app.redoc_url, m.app.openapi_url)"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT COUNT(*) AS leagues FROM leagues;"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT league_id, name, country, provider, provider_id FROM leagues ORDER BY league_id DESC LIMIT 10;"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT league_id, name, country, provider, provider_id FROM leagues WHERE provider='api-football' AND provider_id='39';"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT * FROM league_seasons WHERE league_id=1293 ORDER BY season DESC;"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT league_id, name, country, provider, provider_id FROM leagues WHERE league_id=39 OR provider_id='39';"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT league_id, name, country, provider, provider_id FROM leagues WHERE name ILIKE '%UEFA Nations League%';"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT 'leagues' AS table_name, COUNT(*) AS rows FROM leagues UNION ALL SELECT 'countries', COUNT(*) FROM countries UNION ALL SELECT 'league_seasons', COUNT(*) FROM league_seasons UNION ALL SELECT 'teams', COUNT(*) FROM teams UNION ALL SELECT 'players', COUNT(*) FROM players UNION ALL SELECT 'matches', COUNT(*) FROM matches UNION ALL SELECT 'match_events', COUNT(*) FROM match_events UNION ALL SELECT 'match_lineups', COUNT(*) FROM match_lineups UNION ALL SELECT 'odds', COUNT(*) FROM odds UNION ALL SELECT 'standings', COUNT(*) FROM standings UNION ALL SELECT 'match_h2h', COUNT(*) FROM match_h2h ORDER BY table_name;"
+docker exec fover_postgres psql -U user -d fover_db -P pager=off -c "SELECT local_match_id, provider, provider_fixture_id, status, match_time, league_id, season, home_team_id, away_team_id FROM matches WHERE match_time >= '2026-09-26 00:00:00' AND match_time < '2026-09-27 00:00:00' ORDER BY match_time;"
+docker exec fover_postgres psql -U user -d fover_db -P pager=off -c "SELECT local_match_id, provider, provider_fixture_id, status, match_time, league_id, season, home_team_id, away_team_id FROM matches WHERE match_time >= '2026-09-25 00:00:00' AND match_time < '2026-09-26 00:00:00' ORDER BY match_time;"
+docker exec -it fover_postgres psql -U fover_user -d fover_db
+docker exec -it fover_postgres psql -U user -d fover_db
+docker exec -it fover_postgres psql -U user -d fover_db
+docker exec fover_api sh -c "pwd && find / -type f \( -name 'odds_service.py' -o -name 'odds_sync_service.py' -o -name 'odds_identity.py' \) 2>/dev/null"
+$headers=@{"x-apisports-key"="[REDACTED]"}; $provider_id=(docker exec fover_postgres psql -U user -d fover_db -t -A -c "SELECT provider_id FROM matches WHERE local_match_id=1311").Trim(); Write-Host "local_id=1311 -> provider_id=$provider_id"; $response=(Invoke-RestMethod -Uri "https://v3.football.api-sports.io/odds?fixture=$provider_id" -Headers $headers).response; Write-Host "`n=== 1xBet ==="; $response.bookmakers | Where-Object { $_.name -eq "1xBet" } | Select-Object id,name | Format-Table -AutoSize; Write-Host "`n=== Full 1xBet Data ==="; $response.bookmakers | Where-Object { $_.name -eq "1xBet" } | ConvertTo-Json -Depth 30
+$headers=@{"x-apisports-key"="[REDACTED]"}; $provider_id=(docker exec fover_postgres psql -U user -d fover_db -t -A -c "SELECT provider_id FROM matches WHERE local_match_id=1311").Trim(); Write-Host "local_id=1311 -> provider_id=$provider_id"; (Invoke-RestMethod -Uri "https://v3.football.api-sports.io/odds?fixture=$provider_id" -Headers $headers).response | ConvertTo-Json -Depth 30
+docker exec fover_postgres psql -U user -d fover_db -c "\d matches"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT local_match_id, provider, provider_fixture_id FROM matches WHERE local_match_id=1311;"
+$headers=@{"x-apisports-key"="[REDACTED]"}; $provider_id=(docker exec fover_postgres psql -U user -d fover_db -t -A -c "SELECT provider_id FROM matches WHERE local_match_id=1528902").Trim(); Write-Host "local_id=1311 -> provider_id=$provider_id"; $response=(Invoke-RestMethod -Uri "https://v3.football.api-sports.io/odds?fixture=$provider_id" -Headers $headers).response; Write-Host "`n=== 1xBet ==="; $response.bookmakers | Where-Object { $_.name -eq "1xBet" } | Select-Object id,name | Format-Table -AutoSize; Write-Host "`n=== Full 1xBet Data ==="; $response.bookmakers | Where-Object { $_.name -eq "1xBet" } | ConvertTo-Json -Depth 30
+$headers=@{"x-apisports-key"="[REDACTED]"}; $provider_id=(docker exec fover_postgres psql -U user -d fover_db -t -A -c "SELECT provider_id FROM matches WHERE local_match_id=1528902").Trim(); Write-Host "local_id=1311 -> provider_id=$provider_id"; $response=(Invoke-RestMethod -Uri "https://v3.football.api-sports.io/odds?fixture=$provider_id" -Headers $headers).response; Write-Host "`n=== 1xBet ==="; $response.bookmakers | Where-Object { $_.name -eq "1xBet" } | Select-Object id,name | Format-Table -AutoSize; Write-Host "`n=== Full 1xBet Data ==="; $response.bookmakers | Where-Object { $_.name -eq "1xBet" } | ConvertTo-Json -Depth 30
+$headers=@{"x-apisports-key"="[REDACTED]"}; $provider_id=(docker exec fover_postgres psql -U user -d fover_db -t -A -c "SELECT provider_id FROM matches WHERE local_match_id=1311").Trim(); Write-Host "local_id=1528902 -> provider_id=$provider_id"; (Invoke-RestMethod -Uri "https://v3.football.api-sports.io/odds?fixture=$provider_id" -Headers $headers).response | ConvertTo-Json -Depth 30
+docker compose exec postgres psql -U fover_user -d fover_db -c "SELECT version();"
+docker compose exec postgres psql -U fover_user -d fover_db -c "SELECT version();"
+docker compose exec postgres psql -U postgres -c "\du"
+docker compose exec postgres psql -U postgres -c "\l"
+docker compose exec postgres psql -U user -d fover_db -c "\dt"
+docker compose exec -T postgres pg_dump -U user -d fover_db -Fc > fover_db_local.dump
+docker compose exec -T postgres pg_dump -U user -d fover_db -Fc > fover_db_before_phase4.dump
+docker compose exec -T postgres psql -U user -d fover_db -X -c "SELECT id, fixture_id, status, home_team_id, away_team_id FROM matches WHERE id = 1327 OR fixture_id = 1528916; SELECT COUNT(*) AS lineup_rows FROM match_lineups WHERE match_id = 1327; SELECT COUNT(*) AS missing_identity_rows FROM missing_lineup_identities WHERE match_id = 1327; SELECT COUNT(*) AS refresh_state_rows FROM lineup_refresh_state WHERE match_id = 1327; SELECT COUNT(*) AS finalization_rows FROM match_lineup_finalization WHERE match_id = 1327;"
+docker compose exec -T postgres psql -U user -d fover_db -X -c "\d matches"
+docker compose exec -T postgres psql -U user -d fover_db -X -c "SELECT local_match_id, provider_fixture_id, status, home_team_id, away_team_id FROM matches WHERE local_match_id = 1327 OR provider_fixture_id = 1528916; SELECT COUNT(*) AS lineup_rows FROM match_lineups WHERE local_match_id = 1327; SELECT COUNT(*) AS missing_identity_rows FROM missing_lineup_identities WHERE match_id = 1327; SELECT COUNT(*) AS refresh_state_rows FROM lineup_refresh_state WHERE match_id = 1327; SELECT COUNT(*) AS finalization_rows FROM match_lineup_finalization WHERE match_id = 1327;"
+docker compose exec -T postgres psql -U user -d fover_db -X -c "SELECT COUNT(*) AS lineup_rows FROM match_lineups WHERE local_match_id = 1327; SELECT COUNT(*) AS missing_identity_rows FROM missing_lineup_identities WHERE match_id = 1327; SELECT COUNT(*) AS refresh_state_rows FROM lineup_refresh_state WHERE match_id = 1327; SELECT COUNT(*) AS finalization_rows FROM match_lineup_finalization WHERE match_id = 1327;"
+docker compose exec -T postgres psql -U user -d fover_db -X -c "SELECT * FROM missing_lineup_identities WHERE match_id = 1327; SELECT * FROM match_lineups WHERE local_match_id = 1327;"
+docker compose exec -T postgres psql -U user -d fover_db -X -c "SELECT * FROM match_lineup_finalization WHERE match_id = 1327;"
+docker exec fover_worker alembic current -v
+docker exec fover_worker alembic heads
+docker exec fover_worker alembic current -v
+docker exec fover_worker alembic heads
+docker exec fover_worker sh -c "ls -l /usr/src/app/alembic/versions | grep 20261005"
+docker exec fover_worker sh -c "grep -R -n 'revision =\|down_revision =' /usr/src/app/alembic/versions/ | grep 20261005"
+docker exec fover_worker sh -c "grep -R -n 'revision =\|down_revision =' /usr/src/app/alembic/versions/ | grep -E '20260926_standing_ls_identity|20261005_match_finalization'"
+alembic upgrade head
+docker exec fover_worker alembic current
+docker exec fover_worker alembic current
+docker exec fover_worker alembic heads
+docker exec -i fover_postgres psql -U user -d fover_db -c "\copy leagues TO STDOUT WITH CSV HEADER" > leagues.csv
+docker exec fover_api alembic upgrade head
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT version_num FROM alembic_version; SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name='auth_sessions';"
+docker exec fover_postgres psql -U user -d fover_db -c "SELECT version_num FROM alembic_version; SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name='auth_sessions';"
+docker exec -it fover_postgres psql -U user -d fover_db
+docker exec fover_api alembic upgrade head
+docker exec -it <POSTGRES_CONTAINER_NAME> psql -U <DB_USER> -d <DB_NAME> -c "SELECT version_num FROM alembic_version;"
+docker exec -it fover_postgres psql -U fover_user -d fover_db -c "SELECT version_num FROM alembic_version;"
+docker exec -it fover_postgres psql -U user -d fover_db -c "SELECT version_num FROM alembic_version;"
+docker exec -it fover_postgres psql -U user -d fover_db -c "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename IN ('odds_refresh_state','odds_provider_cooldown');"
+docker exec -it fover_postgres psql -U user -d fover_db -c "\d+ odds_refresh_state"
+docker exec -it fover_postgres psql -U user -d fover_db -c "\d+ odds_provider_cooldown"
+docker exec -it fover_postgres psql -U user -d fover_db -c "SELECT match_id, attempt_id, reconciliation_state, last_reconciliation_error, updated_at FROM odds_refresh_state WHERE match_id = 1507;"
+docker compose exec api alembic upgrade head
+docker compose exec db psql -U postgres -d YOUR_DB_NAME -c "\d odds"
+docker compose exec api alembic current
+docker compose exec api alembic upgrade head
+docker compose exec api alembic current
+docker compose exec api alembic heads
+docker compose exec postgres psql -U user -d fover_db -c "\d h2h_sync_work"
+docker compose exec api alembic current --verbose
+docker compose exec api alembic heads --verbose
+docker compose exec api alembic history --verbose
+docker compose exec api python -c "from sqlalchemy import create_engine, text; from app.core.config import settings; print('Checking table...')"
+docker compose exec postgres psql -U fover_user -d fover_db -c "SELECT to_regclass('public.h2h_sync_work');"
+docker compose exec postgres sh -c 'echo "POSTGRES_USER=$POSTGRES_USER"; echo "POSTGRES_DB=$POSTGRES_DB"'
+docker compose exec postgres psql -U user -d fover_db -c "SELECT to_regclass('public.h2h_sync_work');"
+docker compose exec postgres psql -U user -d fover_db -c "\d+ public.h2h_sync_work"
+docker compose exec postgres psql -U user -d fover_db -c "SELECT status, retryable, COUNT(*) AS total, MIN(updated_at) AS oldest_update, MAX(updated_at) AS latest_update FROM public.h2h_sync_work GROUP BY status, retryable ORDER BY status, retryable;"
+docker compose exec postgres psql -U user -d fover_db -c "SELECT local_match_id, pair_key, status, attempt_count, retryable, next_retry_at, last_error_code, claimed_at, lease_expires_at, updated_at FROM public.h2h_sync_work WHERE status IN ('PENDING','PROCESSING','FAILED') ORDER BY updated_at DESC LIMIT 20;"
+docker compose exec postgres psql -U user -d fover_db -c "SELECT local_match_id, pair_key, status, attempt_count, last_attempt_at, completed_at, last_outcome_count, updated_at FROM public.h2h_sync_work ORDER BY updated_at DESC;"
+docker compose exec api alembic upgrade head
+docker compose exec api alembic heads
+docker compose exec api alembic current
+docker compose exec postgres psql -U fover_user -d fover_db
+docker compose exec postgres sh -lc 'echo "POSTGRES_USER=$POSTGRES_USER"; echo "POSTGRES_DB=$POSTGRES_DB"'
+docker compose exec postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\du"'
+docker compose exec postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COUNT(*) AS total_rows, COUNT(*) FILTER (WHERE home_local_team_id IS NOT NULL AND away_local_team_id IS NOT NULL) AS both_ids_present, COUNT(*) FILTER (WHERE home_local_team_id IS NULL OR away_local_team_id IS NULL) AS missing_local_ids FROM analytics_h2h_snapshots;"'
+docker compose exec postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT fixture_id, team_low_id, team_high_id, home_local_team_id, away_local_team_id FROM analytics_h2h_snapshots ORDER BY fixture_id DESC LIMIT 10;"'
+docker compose exec postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\d analytics_h2h_snapshots"'
+docker compose exec postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\d analytics_h2h_snapshots"'
+docker compose exec postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT h2h_fact_id, source_fixture_id, fixture_status, home_provider_team_id, away_provider_team_id, team_low_id, team_high_id, home_local_team_id, away_local_team_id, updated_at FROM analytics_h2h_snapshots ORDER BY updated_at DESC LIMIT 10;"'
+docker compose exec postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COUNT(*) AS invalid_team_references FROM analytics_h2h_snapshots a LEFT JOIN teams h ON h.team_id = a.home_local_team_id LEFT JOIN teams w ON w.team_id = a.away_local_team_id WHERE h.team_id IS NULL OR w.team_id IS NULL;"'
+docker compose exec postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COUNT(*) AS mismatch_count FROM analytics_h2h_snapshots WHERE home_local_team_id IS NULL OR away_local_team_id IS NULL OR team_low_id <> LEAST(home_local_team_id, away_local_team_id) OR team_high_id <> GREATEST(home_local_team_id, away_local_team_id);"'
+docker compose exec postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COUNT(*) AS invalid_team_references FROM analytics_h2h_snapshots a LEFT JOIN teams h ON h.team_id = a.home_local_team_id LEFT JOIN teams w ON w.team_id = a.away_local_team_id WHERE h.team_id IS NULL OR w.team_id IS NULL;"'
+docker compose exec postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\d teams"'
+docker compose exec postgres psql -U user -d fover_db -c "SELECT COUNT(*) FROM news;"
+docker compose exec postgres psql -U user -d fover_db -c "SELECT id, title, category, published_at FROM news ORDER BY id DESC;"
+docker compose exec postgres psql -U user -d fover_db -c "SELECT COUNT(*) AS total_news_with_photo FROM news WHERE image_url IS NOT NULL AND image_url <> '';"
+docker compose exec api alembic upgrade head
+docker compose exec postgres psql -U fover_user -d fover_db -c "`
+docker compose exec postgres sh -c 'echo "POSTGRES_USER=$POSTGRES_USER"; echo "POSTGRES_DB=$POSTGRES_DB"'
+docker compose exec postgres psql -U user -d fover_db -c "SELECT match_id, COUNT(*) AS lineup_rows FROM match_lineups GROUP BY match_id ORDER BY match_id DESC;"
+docker compose exec postgres psql -U user -d fover_db -c "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'match_lineups' ORDER BY ordinal_position;"
+docker compose exec postgres psql -U user -d fover_db -c "SELECT local_match_id, id, updated_at, jsonb_object_keys(data::jsonb) AS data_sections FROM match_lineups ORDER BY local_match_id DESC;"
+docker compose exec postgres psql -U user -d postgres -c "\l"
+docker compose exec postgres psql -U user -d fover_db -c "\dt"
+docker compose exec postgres psql -U user -d fover_db -c "\d+ match_lineups"
+docker compose exec postgres psql -U user -d fover_db -c "SELECT local_match_id, updated_at, jsonb_pretty(data::jsonb) AS lineup_data FROM match_lineups ORDER BY local_match_id DESC;"
+docker compose exec postgres psql -U user -d fover_db -P pager=off -c "SELECT id, provider_player_id, name, photo FROM players WHERE id IN (214,1670,1671,1264,1672,1493,1673,392,1674,1675,1676,1677,1678,1679,1680,1681,1156,1682,246) ORDER BY id;"
+docker compose exec postgres psql -U user -d fover_db -c "\d+ players"
+docker compose exec postgres psql -U user -d fover_db -P pager=off -c "\d+ players"
+docker compose exec postgres psql -U user -d fover_db -P pager=off -c "`
+docker compose exec postgres psql -U user -d fover_db -P pager=off -c "`
+docker compose exec postgres psql -U user -d fover_db -P pager=off -c "SELECT COUNT(*) AS total_players, COUNT(*) FILTER (WHERE NULLIF(BTRIM(photo), '') IS NOT NULL) AS players_with_photo, COUNT(*) FILTER (WHERE NULLIF(BTRIM(photo), '') IS NULL) AS players_without_photo FROM players;"
+docker exec -it fover_postgres psql -U fover_user -d fover_db
+docker exec fover_postgres pg_isready -U fover_user -d fover_db
+docker exec -it fover_postgres psql -U fover_user -d fover_db
+docker exec -it fover_postgres psql -U postgres -d postgres -c "\du"
+docker exec -it fover_postgres psql -U user -d fover_db
+docker exec -it fover_postgres psql -U user -d fover_db
+docker exec -it fover_postgres psql -U user -d fover_db -c "SELECT id, provider_fixture_id, home_team_id, away_team_id, status, match_date FROM matches ORDER BY match_date DESC LIMIT 50;"
+docker exec -it fover_postgres psql -U user -d fover_db
+docker exec -it fover_postgres psql -U user -d fover_db
+docker exec -it fover_postgres psql -U postgres -d fover_db
+docker compose exec postgres psql -U fover_user -d fover_db
+docker compose exec postgres printenv
+docker compose exec postgres psql -U user -d fover_db
+docker compose exec postgres psql -U user -d fover_db
+docker compose exec api alembic current
+docker compose exec api alembic heads
+docker compose exec api alembic upgrade head
+docker compose exec api alembic upgrade head
+docker exec -it fover_postgres psql -U postgres -d fover_db
+docker exec -it fover_postgres psql -U user -d fover_db
+docker compose exec api alembic upgrade head
+docker exec -it fover_postgres psql -U user -d fover_db
+docker compose exec api alembic upgrade head
+docker exec -it fover_postgres psql -U user -d fover_db
+docker exec -it fover_postgres psql -U user -d fover_db
+docker compose exec api alembic upgrade head
+docker compose exec api alembic upgrade head
+docker compose exec api alembic upgrade head
+docker compose exec api alembic upgrade head
+docker compose exec api alembic upgrade head
+docker compose exec api alembic upgrade head
+docker compose exec api alembic upgrade head
+docker compose exec api alembic upgrade head
+

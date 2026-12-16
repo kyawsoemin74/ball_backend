@@ -12,7 +12,12 @@ class MatchEvent(Base):
     time_elapsed = Column(Integer, nullable=False)
     time_extra = Column(Integer, nullable=True)
     
-    team_id = Column(Integer, nullable=False)
+    team_id = Column(
+        Integer,
+        ForeignKey("teams.team_id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
     team_name = Column(String(255), nullable=True)
     
     player_id = Column(Integer, ForeignKey("players.player_id"), nullable=True)

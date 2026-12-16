@@ -37,3 +37,5 @@ from app.models.news import News
 from app.models.user import User
 from app.models.auth_session import AuthSession
 from app.models.injury import MatchInjury, MatchInjurySyncState
+from app.models.provider_request_event import ProviderRequestEvent
+from app.models.provider_usage_daily import ProviderUsageDaily

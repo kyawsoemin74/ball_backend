@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import provider_request_context_dependency
 from app.db import get_db
 from app.models.match_event import MatchEvent
 from app.repositories.player_repository import PlayerRepository
@@ -15,7 +16,10 @@ from app.schemas.player_v2 import (
 )
 from app.services.football import football_service
 
-router = APIRouter(tags=["player-v2"])
+router = APIRouter(
+    tags=["player-v2"],
+    dependencies=[Depends(provider_request_context_dependency)],
+)
 player_repository = PlayerRepository()
 
 

@@ -1,0 +1,399 @@
+# FOVER — MIGRATION EXECUTION HISTORY
+
+# EVIDENCE PRESERVATION & RECOVERY AUDIT
+
+## 1. Role
+Act as a Senior DevOps Forensics Engineer and PostgreSQL Migration Incident Investigator.
+
+Project:
+`D:\fover_backend`
+
+Target database:
+`fover_db`
+
+Target migration:
+`20261215_api_usage_tracking`
+
+Previous investigation report:
+`docs/API_USAGE_MIGRATION_HISTORY_FORENSIC_REPORT.md`
+
+Your task is to recover and preserve historical evidence that may explain when, how, and by whom the target migration was executed.
+
+This is an evidence recovery task, NOT a migration task.
+
+## 2. Investigation Goals
+Recover available historical evidence from:
+
+1. Docker container logs and metadata.
+2. PostgreSQL logs and metadata.
+3. GitHub Actions / CI/CD execution history.
+4. PowerShell and terminal command history.
+5. VS Code Agent execution history and transcripts.
+6. Existing migration scripts and deployment records.
+7. Existing forensic and implementation reports.
+Answer these questions where evidence permits:
+
+- Was `alembic upgrade` executed?
+- When was it executed?
+- Which command was executed?
+- Which database was targeted?
+- Which process executed it?
+- Which database role was used?
+- Was execution successful?
+- Can the human operator be identified?
+- Is there evidence of retries, repeated executions, or failures?
+
+## 3. Strict Preservation Rules
+
+### Absolutely prohibited
+
+- Do not execute any Alembic migration command.
+- Do not execute `alembic upgrade`, `downgrade`, or `stamp`.
+- Do not modify `alembic_version`.
+- Do not rerun the target migration.
+- Do not modify PostgreSQL records or schema.
+- Do not restart, stop, or recreate Docker containers.
+- Do not remove Docker containers, images, or volumes.
+- Do not rotate, truncate, or delete logs.
+- Do not clear PowerShell history.
+- Do not modify Git history.
+- Do not modify source code, migration files, or environment files.
+- Do not commit or push anything.
+- Do not expose passwords, API keys, tokens, or connection strings.
+Do not perform any action that could destroy or overwrite historical evidence.
+
+If a source is unavailable, report it. Do not create replacement evidence.
+
+## 4. Phase A — Preserve Existing Evidence
+Before conducting searches:
+
+1. Identify available evidence sources.
+2. Record their original locations.
+3. Record file sizes and timestamps where available.
+4. Preserve original files without modifying them.
+5. Create a dedicated evidence directory:
+`docs/forensics/api_usage_migration_20261215/`
+
+Create a manifest:
+
+`docs/forensics/api_usage_migration_20261215/EVIDENCE_MANIFEST.md`
+
+For every collected item, record:
+
+- Evidence ID
+- Original source path
+- Evidence type
+- Collection timestamp
+- Original file timestamp, if available
+- File size
+- SHA-256 hash
+- Collection method
+- Whether the source is complete or partial
+Important:
+
+- Do not move or rename original files.
+- Do not overwrite existing evidence.
+- Copy only relevant evidence into the evidence directory.
+- Hash the original and copied file and verify that the hashes match.
+- If the source is a live container log, preserve an exported copy without altering the source.
+- Do not copy secrets into the evidence directory.
+- If a source contains secrets, preserve a safely redacted copy and record the redaction.
+If evidence collection itself could affect a running system, stop and document the limitation.
+
+## 5. Phase B — Docker Evidence Recovery
+Inspect:
+
+- `fover_postgres`
+- `fover_api`
+- `fover_worker`
+Recover available evidence:
+
+- Container creation timestamps.
+- Container start timestamps.
+- Restart counts.
+- Container image IDs.
+- Image creation timestamps.
+- Entrypoint and command configuration.
+- Compose service definitions.
+- Existing container logs.
+- Docker events, if retained.
+- Container execution identity.
+- Startup and deployment output.
+Search for:
+
+- `alembic upgrade`
+- `alembic stamp`
+- `20261215_api_usage_tracking`
+- `provider_request_events`
+- `CREATE TABLE`
+- `migration`
+- `revision`
+Determine whether there is direct evidence of migration execution.
+
+Do not assume that a container start proves a migration occurred.
+
+Do not execute new commands inside running containers unless strictly read-only and safe.
+
+Preserve relevant logs with timestamps and source identity.
+
+## 6. Phase C — PostgreSQL Historical Evidence
+Inspect available PostgreSQL logs and metadata.
+
+Search for:
+
+- Migration revision identifiers.
+- Alembic version updates.
+- Target table creation.
+- Index creation.
+- DDL execution.
+- Transaction commit/rollback.
+- Database connection records.
+- Session user and application name.
+- Client address.
+Inspect PostgreSQL logging settings to determine whether historical DDL was captured.
+
+Record:
+
+- Available log date range.
+- Log retention limitations.
+- Whether logs are complete.
+- Whether the relevant execution period is covered.
+Do not treat missing historical logs as proof that migration did not occur.
+
+Do not modify database logging configuration.
+
+Do not enable new logging during this investigation.
+
+## 7. Phase D — GitHub Actions / CI/CD Evidence Recovery
+Inspect the existing repository:
+
+`kyawsoemin74/ball_backend`
+
+Recover available:
+
+- Workflow definitions.
+- Workflow run history.
+- Job execution records.
+- Run timestamps.
+- Commit SHA.
+- Workflow actor.
+- Job output.
+- Deployment result.
+- Migration-related commands.
+Search for:
+
+- `alembic upgrade`
+- `python -m alembic`
+- `docker compose exec`
+- `docker exec`
+- Migration deployment scripts.
+Determine whether a CI/CD run could have applied the target migration.
+
+Important:
+
+A workflow actor or GitHub commit author is not automatically the database migration executor.
+
+Only establish this connection when execution logs and target database evidence support it.
+
+Do not trigger, rerun, cancel, or modify workflows.
+
+## 8. Phase E — PowerShell and Terminal History
+Inspect available command histories, including:
+
+- PowerShell PSReadLine history.
+- Existing terminal transcripts.
+- VS Code integrated terminal history, if retained.
+- Existing deployment command logs.
+- Relevant shell scripts and command output files.
+Search specifically for:
+
+- `alembic upgrade head`
+- `alembic upgrade 20261215_api_usage_tracking`
+- `python -m alembic upgrade`
+- `docker exec`
+- `docker compose exec`
+- `migrate.bat`
+- `migrate.sh`
+For every matching record, capture:
+
+- Original file.
+- Command text.
+- Timestamp, if available.
+- Associated output.
+- Exit code, if available.
+- Target database, if identifiable.
+Do not assume shell history contains timestamps or successful command results.
+
+Do not run any historical command again.
+
+Do not modify PowerShell history.
+
+## 9. Phase F — VS Code Agent History
+Inspect retained VS Code Agent transcripts and attachments that relate to:
+
+- Phase 3 implementation.
+- Phase 3 database integration verification.
+- Migration revision verification.
+- Docker migration execution.
+- Database schema creation.
+- API Usage implementation.
+Search for:
+
+- Migration command execution.
+- Terminal command output.
+- Migration success messages.
+- Database revision inspection.
+- Any command that could have applied the target migration.
+Record:
+
+- Transcript file.
+- Execution timestamp, if available.
+- Command.
+- Output.
+- Exit code.
+- Database target.
+- Whether the evidence proves execution or merely describes an intended action.
+Preserve relevant transcript excerpts without changing the original files.
+
+Do not inspect unrelated personal conversations or unrelated project data.
+
+## 10. Phase G — Cross-Source Correlation
+Correlate evidence from:
+
+- Docker
+- PostgreSQL
+- CI/CD
+- PowerShell
+- VS Code Agent
+- Git history
+Construct a single chronological timeline.
+
+For every event, record:
+
+Field | Description
+
+Timestamp | Exact timestamp if available
+
+Timezone | Explicit timezone
+
+Source | Original evidence source
+
+Event | Observed action
+
+Database | Target database, if known
+
+Process | Execution process, if known
+
+Identity | Recorded execution identity
+
+Result | Success / Failure / Unknown
+
+Confidence | Confirmed / Strong / Weak
+Distinguish:
+
+1. Migration file creation.
+2. Migration deployment.
+3. Migration command execution.
+4. Actual DDL execution.
+5. Alembic revision update.
+6. First confirmed table existence.
+7. First confirmed event insertion.
+Do not combine these into one event.
+
+## 11. Phase H — Evidence Quality Assessment
+Use these classifications:
+
+- CONFIRMED: Direct execution evidence exists.
+- STRONGLY SUPPORTED: Multiple independent sources support the conclusion.
+- POSSIBLE: Evidence suggests a scenario but does not prove it.
+- UNKNOWN: Evidence is unavailable or insufficient.
+Explicitly distinguish:
+
+- Git author.
+- CI/CD workflow actor.
+- Operating-system user.
+- Docker execution user.
+- PostgreSQL role.
+- Human migration executor.
+Do not identify a person based solely on a Git commit author.
+
+Do not infer historical PostgreSQL role from the current table owner.
+
+## 12. Required Deliverables
+Create:
+
+`docs/forensics/api_usage_migration_20261215/EVIDENCE_MANIFEST.md`
+
+And:
+
+`docs/forensics/api_usage_migration_20261215/MIGRATION_EXECUTION_HISTORY_RECOVERY_REPORT.md`
+
+The recovery report must contain:
+
+### A. Executive Summary
+What historical evidence was successfully recovered.
+
+### B. Evidence Inventory
+Source paths, timestamps, hashes, and limitations.
+
+### C. Docker Findings
+Container logs, metadata, and execution evidence.
+
+### D. PostgreSQL Findings
+Historical logs, revision evidence, and DDL records.
+
+### E. CI/CD Findings
+Workflow runs, actors, commands, and execution outcomes.
+
+### F. Shell History Findings
+Relevant historical commands and associated results.
+
+### G. VS Code Agent Findings
+Relevant transcripts and execution evidence.
+
+### H. Unified Timeline
+Chronological reconstruction with confidence levels.
+
+### I. Execution Identity
+Separate findings for process, database role, service identity, and human executor.
+
+### J. Missing Evidence
+Explain which historical sources are unavailable, expired, or incomplete.
+
+### K. Final Verdict
+Choose exactly one:
+
+1. `EXECUTION CONFIRMED — PROCESS AND TIMESTAMP ESTABLISHED`
+2. `PARTIALLY RECOVERED — SOME EXECUTION DETAILS ESTABLISHED`
+3. `INCONCLUSIVE — HISTORICAL EVIDENCE UNAVAILABLE`
+4. `CONFLICTING EVIDENCE — FURTHER INVESTIGATION REQUIRED`
+
+### L. Recommended Next Step
+Recommend the smallest safe next action.
+
+Do not execute it automatically.
+
+## 13. Final Response
+Report:
+
+1. What evidence was recovered?
+2. Was an actual migration command found?
+3. Is its success confirmed?
+4. When was it executed?
+5. Which process executed it?
+6. Which database role was used?
+7. Can the human executor be identified?
+8. What remains unknown?
+9. Where are the preserved evidence files?
+10. What is the recommended next action?
+
+## FINAL DIRECTIVE
+Preserve evidence before interpreting it.
+
+Do not destroy, overwrite, regenerate, or fabricate historical records.
+
+Do not rerun the migration to test whether it works.
+
+The purpose is to recover the original execution history, not to recreate it.
+
+All operations must remain strictly READ-ONLY with respect to the application database and migration history.

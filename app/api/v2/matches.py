@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, Path
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import provider_request_context_dependency
 from app.api.matches import _assert_match_allowed
 from app.db import get_db
 from app.schemas.h2h_v2 import H2HResponseV2
@@ -9,7 +10,11 @@ from app.services.football import football_service
 from app.services.h2h_service import H2HTeamIdentityUnavailable
 
 
-router = APIRouter(prefix="/matches", tags=["matches-v2"])
+router = APIRouter(
+    prefix="/matches",
+    tags=["matches-v2"],
+    dependencies=[Depends(provider_request_context_dependency)],
+)
 
 
 @router.get(

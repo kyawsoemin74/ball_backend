@@ -149,8 +149,9 @@ class PlayerTeamMembershipRepository:
         *,
         team_id: int,
         provider: str,
+        player_ids: list[int] | None = None,
     ) -> list[PlayerTeamMembership]:
-        result = await db.execute(
+        statement = (
             select(PlayerTeamMembership)
             .where(
                 PlayerTeamMembership.team_id == team_id,
@@ -159,7 +160,30 @@ class PlayerTeamMembershipRepository:
             )
             .order_by(PlayerTeamMembership.player_id)
         )
+        if player_ids is not None:
+            if not player_ids:
+                return []
+            statement = statement.where(PlayerTeamMembership.player_id.in_(player_ids))
+        result = await db.execute(statement)
         return list(result.scalars().all())
+
+    async def get_current_membership_player_ids_for_team(
+        self,
+        db: AsyncSession,
+        *,
+        team_id: int,
+        provider: str,
+    ) -> list[int]:
+        result = await db.execute(
+            select(PlayerTeamMembership.player_id)
+            .where(
+                PlayerTeamMembership.team_id == team_id,
+                PlayerTeamMembership.provider == provider,
+                PlayerTeamMembership.is_current.is_(True),
+            )
+            .order_by(PlayerTeamMembership.player_id)
+        )
+        return [int(player_id) for player_id in result.scalars().all()]
 
     async def initialize_unobserved_memberships(
         self,
@@ -168,7 +192,10 @@ class PlayerTeamMembershipRepository:
         team_id: int,
         provider: str,
         generation: int,
+        player_ids: list[int],
     ) -> None:
+        if not player_ids:
+            return
         await db.execute(
             update(PlayerTeamMembership)
             .where(
@@ -176,6 +203,7 @@ class PlayerTeamMembershipRepository:
                 PlayerTeamMembership.provider == provider,
                 PlayerTeamMembership.is_current.is_(True),
                 PlayerTeamMembership.last_seen_generation.is_(None),
+                PlayerTeamMembership.player_id.in_(player_ids),
             )
             .values(last_seen_generation=generation)
         )
@@ -188,8 +216,11 @@ class PlayerTeamMembershipRepository:
         provider: str,
         generation: int,
         closed_at: datetime,
+        locked_player_ids: list[int],
         excluded_player_ids: list[int] | None = None,
     ) -> int:
+        if not locked_player_ids:
+            return 0
         statement = (
             update(PlayerTeamMembership)
             .where(
@@ -197,6 +228,7 @@ class PlayerTeamMembershipRepository:
                 PlayerTeamMembership.provider == provider,
                 PlayerTeamMembership.is_current.is_(True),
                 PlayerTeamMembership.last_seen_generation <= generation - 2,
+                PlayerTeamMembership.player_id.in_(locked_player_ids),
             )
         )
         if excluded_player_ids:

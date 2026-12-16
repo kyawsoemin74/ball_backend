@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import logging
 
 from app.cache import cache_get_json, cache_set_json, make_cache_key
+from app.api.deps import provider_request_context_dependency
 from app.core.config import settings
 from app.db import get_db
 from app.models.team import Team
@@ -12,7 +13,9 @@ from app.schemas.standing import StandingResponse
 from app.schemas.team import Team as TeamSchema, TeamFixturesResponse, TeamSquadResponse, TeamStatisticsResponse
 from app.services.football import football_service
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[Depends(provider_request_context_dependency)],
+)
 logger = logging.getLogger(__name__)
 
 

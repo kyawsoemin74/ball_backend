@@ -27,6 +27,10 @@ class TeamSquadSyncState(Base):
             "last_page_count IS NULL OR last_page_count >= 0",
             name="ck_team_squad_sync_state_page_count",
         ),
+        CheckConstraint(
+            "snapshot_digest_version IS NULL OR snapshot_digest_version > 0",
+            name="ck_team_squad_sync_state_digest_version",
+        ),
     )
 
     team_id = Column(
@@ -39,6 +43,8 @@ class TeamSquadSyncState(Base):
         nullable=False,
         server_default="0",
     )
+    last_accepted_snapshot_digest = Column(String(64), nullable=True)
+    snapshot_digest_version = Column(Integer, nullable=True)
     last_attempted_at = Column(DateTime(timezone=True), nullable=True)
     last_attempt_outcome = Column(String(30), nullable=True)
     last_complete_at = Column(DateTime(timezone=True), nullable=True)

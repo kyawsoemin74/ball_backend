@@ -6,7 +6,10 @@ from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import current_active_admin
+from app.api.deps import (
+    current_active_admin,
+    provider_request_context_manual_dependency,
+)
 from app.cache import cache_delete, make_cache_key
 from app.db import get_db
 from app.providers.player_provider import PlayerProvider
@@ -20,7 +23,9 @@ from app.services.resource_lock import (
     run_with_resource_lock,
 )
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[Depends(provider_request_context_manual_dependency)],
+)
 logger = logging.getLogger(__name__)
 
 

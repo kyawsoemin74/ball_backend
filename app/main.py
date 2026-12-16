@@ -24,6 +24,7 @@ from app.api.socket import router as socket_router
 from app.api.uploads import router as uploads_router
 from app.api.admin_leagues import router as admin_leagues_router
 from app.api.admin_player_sync import router as admin_player_sync_router
+from app.api.admin_usage import router as admin_usage_router
 from sqlalchemy import text
 from app.db import async_session, engine
 from app.admin import setup_admin
@@ -31,6 +32,9 @@ from app.monitoring import MonitoringMiddleware, metrics_router, refresh_depende
 from app.services.notification import notification_worker
 from app.services.socket_service import broker as redis_broker
 from app.services.resource_lock import ResourceLockAcquisitionError
+from app.services.provider_request_persistence import (
+    configure_provider_request_persistence,
+)
 from app.services.league_read_service import (
     CurrentSeasonIntegrityError,
     MultipleCurrentSeasonsError,
@@ -47,6 +51,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if settings.APP_ENV.lower() != "test":
+        configure_provider_request_persistence()
         app.state.notification_worker_task = asyncio.create_task(
             notification_worker.start()
         )
@@ -156,6 +161,11 @@ app.include_router(auth_router, prefix="/api")
 app.include_router(home_router, prefix="/api", tags=["home"])
 app.include_router(admin_leagues_router, prefix="/api/admin", tags=["admin"])
 app.include_router(admin_player_sync_router, prefix="/api/admin", tags=["admin"])
+app.include_router(
+    admin_usage_router,
+    prefix="/api/admin/provider-usage",
+    tags=["admin-provider-usage"],
+)
 app.include_router(leagues_router, prefix="/api/leagues", tags=["leagues"])
 app.include_router(teams_router, prefix="/api/teams", tags=["teams"])
 app.include_router(ads_router, prefix="/api/ads", tags=["ads"])

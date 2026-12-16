@@ -1,8 +1,12 @@
+import asyncio
+import hashlib
+import json
 import logging
+import random
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from sqlalchemy.exc import MultipleResultsFound
+from sqlalchemy.exc import DBAPIError, MultipleResultsFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.player import Player
@@ -21,8 +25,34 @@ from app.services.player_team_membership_service import (
     PlayerMembershipIdentityConflict,
     PlayerTeamMembershipService,
 )
+from app.services.resource_lock import ResourceLockAcquisitionError
 
 logger = logging.getLogger(__name__)
+
+_RETRYABLE_SNAPSHOT_SQLSTATES = {"40P01", "40001"}
+
+
+def _database_sqlstate(error: BaseException) -> str | None:
+    pending = [error]
+    visited = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in visited:
+            continue
+        visited.add(id(current))
+        for attribute in ("sqlstate", "pgcode"):
+            sqlstate = getattr(current, attribute, None)
+            if sqlstate:
+                return str(sqlstate)
+        diagnostic = getattr(current, "diag", None)
+        sqlstate = getattr(diagnostic, "sqlstate", None)
+        if sqlstate:
+            return str(sqlstate)
+        for attribute in ("orig", "__cause__", "__context__"):
+            nested = getattr(current, attribute, None)
+            if isinstance(nested, BaseException):
+                pending.append(nested)
+    return None
 
 
 class PlayerIdentityResolutionError(RuntimeError):
@@ -78,6 +108,32 @@ class PlayerSyncService:
             evidence_repository=self.transfer_evidence_repository,
             squad_sync_state_repository=self.squad_sync_state_repository,
         )
+
+    @staticmethod
+    def build_squad_snapshot_digest(
+        provider_team_id: str,
+        normalized_players: list[dict[str, Any]],
+    ) -> str:
+        provider_player_ids = sorted(
+            {
+                str(player.get("provider_id") or "").strip()
+                for player in normalized_players
+                if str(player.get("provider_id") or "").strip()
+            },
+            key=lambda value: int(value),
+        )
+        canonical = {
+            "digest_version": 1,
+            "team_provider_id": str(provider_team_id),
+            "provider_player_ids": provider_player_ids,
+        }
+        encoded = json.dumps(
+            canonical,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
 
     def normalize_squad_player(self, squad_player: dict) -> dict:
         """
@@ -555,7 +611,7 @@ class PlayerSyncService:
         try:
             if snapshot is None:
                 snapshot = await self.player_provider.collect_team_squad(int(provider_team_id))
-        except Exception as exc:
+        except (DBAPIError, ResourceLockAcquisitionError) as exc:
             logger.exception(
                 "PLAYER_SQUAD_COLLECTION_FAILED team_id=%s provider_team_id=%s",
                 team_id,
@@ -673,8 +729,6 @@ class PlayerSyncService:
             seen_provider_ids.add(provider_player_id)
             normalized_players.append((raw_player, normalized))
 
-        state = await self.squad_sync_state_repository.get_by_team_id(db, team_id)
-        generation = int(state.successful_generation) + 1 if state is not None else 1
         observed_at = datetime.now(timezone.utc)
         membership_rows = []
         photo_counts = {
@@ -686,8 +740,55 @@ class PlayerSyncService:
             "missing_photos": 0,
         }
 
-        try:
+        snapshot_digest = self.build_squad_snapshot_digest(
+            provider_team_id,
+            [normalized for _raw_player, normalized in normalized_players],
+        )
+
+        async def persist_snapshot_attempt():
+            nonlocal membership_rows, photo_counts
+            membership_rows = []
+            photo_counts = {
+                "photos_inserted": 0,
+                "photos_updated": 0,
+                "existing_photos_preserved": 0,
+                "players_skipped": 0,
+                "invalid_photos": 0,
+                "missing_photos": 0,
+            }
             async with db.begin_nested():
+                state = await self.squad_sync_state_repository.get_or_create_for_update(
+                    db,
+                    team_id,
+                )
+                previous_digest = getattr(
+                    state,
+                    "last_accepted_snapshot_digest",
+                    None,
+                )
+                previous_digest_version = getattr(
+                    state,
+                    "snapshot_digest_version",
+                    None,
+                )
+                is_duplicate = (
+                    previous_digest == snapshot_digest
+                    and previous_digest_version == 1
+                )
+                is_bootstrap = previous_digest is None
+                current_generation = int(
+                    getattr(state, "successful_generation", 0) or 0
+                )
+                if is_duplicate:
+                    generation = current_generation
+                    advance_generation = False
+                elif is_bootstrap and current_generation > 0:
+                    generation = current_generation
+                    advance_generation = False
+                else:
+                    generation = current_generation + 1
+                    advance_generation = True
+
                 for raw_player, normalized in normalized_players:
                     provider_player_id = normalized["provider_id"]
                     existing = await self.player_repository.get_by_provider_id(
@@ -732,6 +833,7 @@ class PlayerSyncService:
                     generation=generation,
                     observed_at=observed_at,
                     provider=provider,
+                    advance_omission_evidence=advance_generation,
                 )
                 state = await self.squad_sync_state_repository.record_success(
                     db,
@@ -740,7 +842,31 @@ class PlayerSyncService:
                     attempted_at=attempted_at,
                     completed_at=observed_at,
                     player_count=len(membership_rows),
+                    snapshot_digest=snapshot_digest,
+                    snapshot_digest_version=1,
+                    advance_generation=advance_generation,
                 )
+            return state, membership_result
+
+        try:
+            for attempt in range(3):
+                try:
+                    state, membership_result = await persist_snapshot_attempt()
+                    break
+                except Exception as exc:
+                    sqlstate = _database_sqlstate(exc)
+                    if (
+                        sqlstate not in _RETRYABLE_SNAPSHOT_SQLSTATES
+                        or attempt == 2
+                    ):
+                        raise
+                    logger.warning(
+                        "Retrying complete squad snapshot after retryable database error "
+                        "sqlstate=%s retry=%s",
+                        sqlstate,
+                        attempt + 1,
+                    )
+                    await asyncio.sleep(random.uniform(0.01, 0.05) * (attempt + 1))
         except (
             MultipleResultsFound,
             PlayerIdentityResolutionError,

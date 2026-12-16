@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +23,23 @@ from app.services.resource_lock import acquire_resource_lock, release_resource_l
 
 class PlayerMembershipIdentityConflict(RuntimeError):
     """Raised when a Squad observation conflicts with another current Team."""
+
+
+class PresentPlayerOutcome(str, Enum):
+    NORMAL_UPSERT = "NORMAL_UPSERT"
+    PENDING_CREATED = "PENDING_CREATED"
+    PENDING_UPDATED = "PENDING_UPDATED"
+    TRANSFER_CONFIRMED = "TRANSFER_CONFIRMED"
+    REAPPEARED_CANCELLED = "REAPPEARED_CANCELLED"
+    REJECTED = "REJECTED"
+    NO_WRITE = "NO_WRITE"
+
+
+@dataclass(frozen=True)
+class PresentPlayerReconciliation:
+    outcome: PresentPlayerOutcome
+    created: int = 0
+    updated: int = 0
 
 
 @asynccontextmanager
@@ -75,6 +94,7 @@ class PlayerTeamMembershipService:
         created = 0
         skipped = 0
         conflicts = 0
+        resolved_players = {}
         for provider_player_id in provider_player_ids:
             if not provider_player_id:
                 skipped += 1
@@ -85,17 +105,27 @@ class PlayerTeamMembershipService:
             if player is None:
                 skipped += 1
                 continue
+            resolved_players[int(player.player_id)] = player
 
-            lock = await acquire_resource_lock(
-                db,
-                "player",
-                f"{provider}:{player.player_id}",
-                blocking=True,
-            )
-            if lock is None:
-                skipped += 1
-                continue
-            try:
+        locks = []
+        locked_player_ids = set()
+        try:
+            for player_id in sorted(resolved_players):
+                lock = await acquire_resource_lock(
+                    db,
+                    "player",
+                    f"{provider}:{player_id}",
+                    blocking=True,
+                )
+                if lock is not None:
+                    locks.append(lock)
+                    locked_player_ids.add(player_id)
+
+            for player_id in sorted(resolved_players):
+                if player_id not in locked_player_ids:
+                    skipped += 1
+                    continue
+                player = resolved_players[player_id]
                 async with _membership_transition_scope(db):
                     current_membership = await self.membership_repository.get_current_membership(
                         db,
@@ -126,7 +156,8 @@ class PlayerTeamMembershipService:
                         valid_from=timestamp,
                     )
                 created += 1
-            finally:
+        finally:
+            for lock in reversed(locks):
                 await release_resource_lock(lock)
 
         return {
@@ -308,7 +339,6 @@ class PlayerTeamMembershipService:
             player_id=player_id,
             provider=provider,
         )
-
         if evidence is not None:
             if evidence.expires_at is not None and evidence.expires_at <= observed_at:
                 await self.evidence_repository.cancel_reappearance(
@@ -416,6 +446,220 @@ class PlayerTeamMembershipService:
                     return True
         return False
 
+    async def _upsert_present_membership(
+        self,
+        db: AsyncSession,
+        *,
+        team_id: int,
+        provider_team_id: str,
+        player_id: int,
+        shirt_number: int | None,
+        generation: int,
+        observed_at: datetime,
+        provider: str,
+    ) -> tuple[int, int]:
+        async with _membership_transition_scope(db):
+            existing = await self.membership_repository.get_current_membership_by_team(
+                db,
+                player_id=player_id,
+                team_id=team_id,
+                provider=provider,
+            )
+            current = await self.membership_repository.get_current_membership(
+                db,
+                player_id=player_id,
+                provider=provider,
+            )
+            if current is not None and current.team_id != team_id:
+                raise PlayerMembershipIdentityConflict(
+                    "Player already has a current Membership at another Team"
+                )
+            await self.membership_repository.upsert_current_squad_membership(
+                db,
+                player_id=player_id,
+                team_id=team_id,
+                provider=provider,
+                provider_team_id=provider_team_id,
+                valid_from=observed_at,
+                shirt_number=shirt_number,
+                last_observed_at=observed_at,
+                last_seen_generation=generation,
+            )
+        return (0, 1) if existing is not None else (1, 0)
+
+    async def _reconcile_present_player(
+        self,
+        db: AsyncSession,
+        *,
+        team_id: int,
+        provider_team_id: str,
+        player_id: int,
+        shirt_number: int | None,
+        generation: int,
+        observed_at: datetime,
+        provider: str,
+    ) -> PresentPlayerReconciliation:
+        evidence = await self._get_pending_transfer(
+            db,
+            provider=provider,
+            player_id=player_id,
+        )
+        current = await self.membership_repository.get_current_membership(
+            db,
+            player_id=player_id,
+            provider=provider,
+        )
+
+        if evidence is not None:
+            if evidence.expires_at is not None and evidence.expires_at <= observed_at:
+                await self.evidence_repository.cancel_reappearance(
+                    db,
+                    evidence=evidence,
+                    observed_at=observed_at,
+                    reason="STALE_EVIDENCE",
+                )
+                evidence = None
+
+        if evidence is not None:
+            if evidence.old_team_id == team_id:
+                await self.evidence_repository.cancel_reappearance(
+                    db,
+                    evidence=evidence,
+                    observed_at=observed_at,
+                )
+                created, updated = await self._upsert_present_membership(
+                    db,
+                    team_id=team_id,
+                    provider_team_id=provider_team_id,
+                    player_id=player_id,
+                    shirt_number=shirt_number,
+                    generation=generation,
+                    observed_at=observed_at,
+                    provider=provider,
+                )
+                return PresentPlayerReconciliation(
+                    PresentPlayerOutcome.REAPPEARED_CANCELLED,
+                    created=created,
+                    updated=updated,
+                )
+            if evidence.new_team_id not in (None, team_id):
+                await self.evidence_repository.reject(
+                    db,
+                    evidence=evidence,
+                    observed_at=observed_at,
+                    reason="CONFLICTING_TEAM_EVIDENCE",
+                )
+                return PresentPlayerReconciliation(PresentPlayerOutcome.REJECTED)
+
+            await self.evidence_repository.update_team_b_evidence(
+                db,
+                evidence=evidence,
+                new_team_id=team_id,
+                generation=generation,
+                observed_at=observed_at,
+            )
+            evidence = await self._get_pending_transfer(
+                db,
+                provider=provider,
+                player_id=player_id,
+            )
+            if evidence is not None:
+                confirmed = await self._try_confirm_transfer(
+                    db,
+                    evidence=evidence,
+                    provider=provider,
+                    observed_at=observed_at,
+                )
+                return PresentPlayerReconciliation(
+                    PresentPlayerOutcome.TRANSFER_CONFIRMED
+                    if confirmed
+                    else PresentPlayerOutcome.PENDING_UPDATED
+                )
+            return PresentPlayerReconciliation(PresentPlayerOutcome.PENDING_UPDATED)
+
+        if current is not None and current.team_id != team_id:
+            await self.evidence_repository.create_pending(
+                db,
+                provider=provider,
+                player_id=player_id,
+                old_team_id=current.team_id,
+                new_team_id=team_id,
+                observed_at=observed_at,
+                team_b_first_generation=generation,
+                team_b_last_generation=generation,
+                team_b_last_observed_at=observed_at,
+                old_membership_id=getattr(
+                    current,
+                    "player_team_membership_id",
+                    None,
+                ),
+            )
+            return PresentPlayerReconciliation(PresentPlayerOutcome.PENDING_CREATED)
+
+        if current is None:
+            closed = await self.membership_repository.get_last_closed_membership(
+                db,
+                player_id=player_id,
+                provider=provider,
+                team_id=team_id,
+            )
+            if closed is not None:
+                state = await self.squad_sync_state_repository.get_by_team_id(
+                    db,
+                    team_id=closed.team_id,
+                )
+                if (
+                    closed.last_seen_generation is not None
+                    and state is not None
+                    and state.successful_generation >= closed.last_seen_generation + 2
+                ):
+                    evidence = await self.evidence_repository.create_pending(
+                        db,
+                        provider=provider,
+                        player_id=player_id,
+                        old_team_id=closed.team_id,
+                        new_team_id=team_id,
+                        observed_at=observed_at,
+                        team_a_first_omission_generation=closed.last_seen_generation + 1,
+                        team_a_confirmation_generation=closed.last_seen_generation + 2,
+                        team_a_last_observed_at=closed.valid_to or observed_at,
+                        team_b_first_generation=generation,
+                        team_b_last_generation=generation,
+                        team_b_last_observed_at=observed_at,
+                        old_membership_id=getattr(
+                            closed,
+                            "player_team_membership_id",
+                            None,
+                        ),
+                    )
+                    confirmed = await self._try_confirm_transfer(
+                        db,
+                        evidence=evidence,
+                        provider=provider,
+                        observed_at=observed_at,
+                    )
+                    return PresentPlayerReconciliation(
+                        PresentPlayerOutcome.TRANSFER_CONFIRMED
+                        if confirmed
+                        else PresentPlayerOutcome.PENDING_UPDATED
+                    )
+
+        created, updated = await self._upsert_present_membership(
+            db,
+            team_id=team_id,
+            provider_team_id=provider_team_id,
+            player_id=player_id,
+            shirt_number=shirt_number,
+            generation=generation,
+            observed_at=observed_at,
+            provider=provider,
+        )
+        return PresentPlayerReconciliation(
+            PresentPlayerOutcome.NORMAL_UPSERT,
+            created=created,
+            updated=updated,
+        )
+
     async def _reconcile_team_a_omission(
         self,
         db: AsyncSession,
@@ -498,6 +742,7 @@ class PlayerTeamMembershipService:
         generation: int,
         observed_at: datetime,
         provider: str = "api-football",
+        advance_omission_evidence: bool = True,
     ) -> dict[str, Any]:
         team = await self.team_repository.get_by_id(db, team_id)
         if (
@@ -516,21 +761,17 @@ class PlayerTeamMembershipService:
                 "Squad snapshot resolves multiple provider identities to one Player"
             )
 
-        if self.evidence_repository is None:
-            for player in normalized_players:
-                current = await self.membership_repository.get_current_membership(
-                    db,
-                    player_id=int(player["player_id"]),
-                    provider=provider,
-                )
-                if current is not None and current.team_id != team_id:
-                    raise PlayerMembershipIdentityConflict(
-                        "Player already has a current Membership at another Team"
-                    )
-
+        preliminary_team_player_ids = (
+            await self.membership_repository.get_current_membership_player_ids_for_team(
+                db,
+                team_id=team_id,
+                provider=provider,
+            )
+        )
+        locked_player_ids = sorted(set(player_ids).union(preliminary_team_player_ids))
         locks = []
         try:
-            for player_id in player_ids:
+            for player_id in locked_player_ids:
                 lock = await acquire_resource_lock(
                     db,
                     "player",
@@ -543,50 +784,73 @@ class PlayerTeamMembershipService:
                     )
                 locks.append(lock)
 
-            if self.evidence_repository is not None:
-                await self.evidence_repository.expire_due(db, now=observed_at)
-
+            if self.evidence_repository is None:
                 for player in normalized_players:
-                    player_id = int(player["player_id"])
-                    evidence = await self._get_pending_transfer(
+                    current = await self.membership_repository.get_current_membership(
                         db,
+                        player_id=int(player["player_id"]),
                         provider=provider,
-                        player_id=player_id,
                     )
-                    if evidence is not None and evidence.old_team_id == team_id:
-                        await self.evidence_repository.cancel_reappearance(
-                            db,
-                            evidence=evidence,
-                            observed_at=observed_at,
+                    if current is not None and current.team_id != team_id:
+                        raise PlayerMembershipIdentityConflict(
+                            "Player already has a current Membership at another Team"
                         )
-                    else:
-                        await self._reconcile_team_b_appearance(
-                            db,
-                            team_id=team_id,
-                            provider_team_id=provider_team_id,
-                            player_id=player_id,
-                            generation=generation,
-                            observed_at=observed_at,
-                            provider=provider,
-                        )
-
-            await self.membership_repository.initialize_unobserved_memberships(
-                db,
-                team_id=team_id,
-                provider=provider,
-                generation=generation - 1,
-            )
 
             created = 0
             updated = 0
-            deferred_player_ids: set[int] = set()
-            transfer_pending_player_ids: set[int] = set()
             if self.evidence_repository is not None:
+                await self.evidence_repository.expire_due(
+                    db,
+                    now=observed_at,
+                    player_ids=locked_player_ids,
+                )
+
+            if self.evidence_repository is not None:
+                for player in normalized_players:
+                    result = await self._reconcile_present_player(
+                        db,
+                        team_id=team_id,
+                        provider_team_id=provider_team_id,
+                        player_id=int(player["player_id"]),
+                        shirt_number=player.get("shirt_number"),
+                        generation=generation,
+                        observed_at=observed_at,
+                        provider=provider,
+                    )
+                    created += result.created
+                    updated += result.updated
+            else:
+                for player in normalized_players:
+                    created_delta, updated_delta = await self._upsert_present_membership(
+                        db,
+                        team_id=team_id,
+                        provider_team_id=provider_team_id,
+                        player_id=int(player["player_id"]),
+                        shirt_number=player.get("shirt_number"),
+                        generation=generation,
+                        observed_at=observed_at,
+                        provider=provider,
+                    )
+                    created += created_delta
+                    updated += updated_delta
+
+            if advance_omission_evidence:
+                await self.membership_repository.initialize_unobserved_memberships(
+                    db,
+                    team_id=team_id,
+                    provider=provider,
+                    generation=generation - 1,
+                    player_ids=locked_player_ids,
+                )
+
+            transfer_pending_player_ids: set[int] = set()
+            if advance_omission_evidence and self.evidence_repository is not None:
                 current_team_memberships = (
                     await self.membership_repository.get_current_memberships_for_team(
                         db,
                         team_id=team_id,
                         provider=provider,
+                        player_ids=locked_player_ids,
                     )
                 )
                 present_player_ids = set(player_ids)
@@ -594,7 +858,7 @@ class PlayerTeamMembershipService:
                     player_id = int(membership.player_id)
                     if player_id in present_player_ids:
                         continue
-                    evidence = await self._reconcile_team_a_omission(
+                    await self._reconcile_team_a_omission(
                         db,
                         team_id=team_id,
                         provider_team_id=provider_team_id,
@@ -611,58 +875,17 @@ class PlayerTeamMembershipService:
                     if pending is not None and pending.status == PENDING:
                         transfer_pending_player_ids.add(player_id)
 
-            for player in normalized_players:
-                player_id = int(player["player_id"])
-                evidence = None
-                if self.evidence_repository is not None:
-                    evidence = await self._get_pending_transfer(
-                        db,
-                        provider=provider,
-                        player_id=player_id,
-                    )
-                    if evidence is not None and evidence.status == PENDING:
-                        if evidence.old_team_id == team_id:
-                            evidence = None
-                        elif evidence.new_team_id == team_id:
-                            if evidence.team_a_confirmation_generation is not None:
-                                deferred_player_ids.add(player_id)
-                            else:
-                                deferred_player_ids.add(player_id)
-
-                if player_id in deferred_player_ids:
-                    continue
-
-                async with _membership_transition_scope(db):
-                    existing = await self.membership_repository.get_current_membership_by_team(
-                        db,
-                        player_id=player_id,
-                        team_id=team_id,
-                        provider=provider,
-                    )
-                    await self.membership_repository.upsert_current_squad_membership(
-                        db,
-                        player_id=player_id,
-                        team_id=team_id,
-                        provider=provider,
-                        provider_team_id=str(provider_team_id),
-                        valid_from=observed_at,
-                        shirt_number=player.get("shirt_number"),
-                        last_observed_at=observed_at,
-                        last_seen_generation=generation,
-                    )
-                    if existing is None:
-                        created += 1
-                    else:
-                        updated += 1
-
-            closed = await self.membership_repository.close_memberships_missing_for_two_generations(
-                db,
-                team_id=team_id,
-                provider=provider,
-                generation=generation,
-                closed_at=observed_at,
-                excluded_player_ids=sorted(transfer_pending_player_ids),
-            )
+            closed = 0
+            if advance_omission_evidence:
+                closed = await self.membership_repository.close_memberships_missing_for_two_generations(
+                    db,
+                    team_id=team_id,
+                    provider=provider,
+                    generation=generation,
+                    closed_at=observed_at,
+                    locked_player_ids=locked_player_ids,
+                    excluded_player_ids=sorted(transfer_pending_player_ids),
+                )
             return {
                 "team_id": team_id,
                 "created": created,

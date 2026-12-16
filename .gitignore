@@ -1,5 +1,6 @@
 # API Keys ပါတဲ့ ဖိုင်ကို ဖျောက်ထားမယ်
 .env
+.env.test
 
 # Python ရဲ့ မလိုအပ်တဲ့ ဖိုင်တွဲတွေကို ဖျောက်ထားမယ်
 __pycache__/
@@ -12,6 +13,8 @@ tests/
 !tests/
 tests/*
 !tests/test_live_sync_match_only.py
+!tests/test_player_team_transfer_full_service_postgresql.py
+!tests/test_player_team_transfer_concurrency_postgresql.py
 !tests/test_live_discovery_gate_phase2.py
 !tests/test_phase3d_event_sync.py
 !tests/test_resource_lock.py
@@ -36,6 +39,8 @@ tests/*
 !tests/test_lineup_service_sync.py
 !tests/test_player_identity_resolution_service.py
 !tests/test_squad_photo_sync.py
+!tests/test_squad_auto_sync_migration.py
+!tests/test_squad_auto_sync_service.py
 !tests/test_player_provider_squad_snapshot.py
 !tests/test_team_squad_membership_migration.py
 !tests/test_squad_membership_sync.py
@@ -43,3 +48,7 @@ tests/*
 !tests/test_league_read_service.py
 !tests/test_league_current_season_api.py
 !tests/test_league_cache_versioning.py
+!tests/test_admin_usage_api.py
+!tests/test_provider_usage_report_repository.py
+!tests/test_provider_usage_report_service.py
+!tests/test_provider_usage_report_postgresql.py

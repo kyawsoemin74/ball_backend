@@ -1,0 +1,57 @@
+[
+  {
+    "Name": "/fover_postgres",
+    "Id": "5e0ae19e179d34d813dd2354dc0de8499df6ebdbf7b4969f7f5a9cb2a90f18c3",
+    "Created": "2026-12-15T06:12:40.154865225Z",
+    "StateStarted": "2026-12-15T06:12:41.111332873Z",
+    "RestartCount": 0,
+    "Image": "postgres:15-alpine",
+    "Entrypoint": [
+      "docker-entrypoint.sh"
+    ],
+    "Cmd": [
+      "postgres"
+    ],
+    "ImageConfig": "sha256:a46e076249ce434e41203b8c1dadfaa025b9726331d72390df038385d6dc29cd",
+    "User": "",
+    "NetworkIPs": "172.18.0.3"
+  },
+  {
+    "Name": "/fover_api",
+    "Id": "263e0051b92ec684107ae9c168c66a210f8e88276271368d3c507cb111f5fbc5",
+    "Created": "2026-12-15T06:12:40.372048582Z",
+    "StateStarted": "2026-12-15T06:12:52.306142417Z",
+    "RestartCount": 0,
+    "Image": "fover_backend-api",
+    "Entrypoint": null,
+    "Cmd": [
+      "uvicorn",
+      "app.main:app",
+      "--host",
+      "0.0.0.0",
+      "--port",
+      "8000",
+      "--workers",
+      "4"
+    ],
+    "ImageConfig": "sha256:02362058cdaa2e36a87ca216ad375237523fd4df2f2f910e33095ec66819ea2e",
+    "User": "app",
+    "NetworkIPs": "172.18.0.8"
+  },
+  {
+    "Name": "/fover_worker",
+    "Id": "80df486d31bb074c1ea569544a093d7cd85ba661fb19a02db0b95f31fa7675b8",
+    "Created": "2026-12-15T06:12:40.382056983Z",
+    "StateStarted": "2026-12-15T06:12:52.547252206Z",
+    "RestartCount": 0,
+    "Image": "fover_backend-worker",
+    "Entrypoint": null,
+    "Cmd": [
+      "python",
+      "worker.py"
+    ],
+    "ImageConfig": "sha256:337ab06310d0ee0adf1df431a7533e6f0cafeee9b40e58a9118834d2cabaf514",
+    "User": "app",
+    "NetworkIPs": "172.18.0.9"
+  }
+]

@@ -4,6 +4,9 @@ import signal
 
 from app.monitoring import refresh_dependency_health, start_worker_metrics_server
 from scheduler_service import start_scheduler, stop_scheduler
+from app.services.provider_request_persistence import (
+    configure_provider_request_persistence,
+)
 
 
 logging.basicConfig(
@@ -24,6 +27,7 @@ async def run_worker() -> None:
         signal.signal(shutdown_signal, lambda _signum, _frame: request_shutdown())
 
     start_worker_metrics_server(8001)
+    configure_provider_request_persistence()
     postgres_ok, redis_ok = await refresh_dependency_health()
     logger.info("Worker dependency health: postgres=%s redis=%s", postgres_ok, redis_ok)
     start_scheduler()

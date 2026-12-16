@@ -8,7 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List, Optional, Dict, Any, Literal
 from datetime import date, datetime, timezone
 
-from app.api.deps import current_active_admin
+from app.api.deps import (
+    current_active_admin,
+    provider_request_context_dependency,
+    provider_request_context_manual_dependency,
+)
 from app.cache import cache_get_json, cache_set_json, make_cache_key
 from app.core.config import settings
 from app.db import async_session, get_db
@@ -66,7 +70,11 @@ from app.services.injury_service import InjuryService
 from app.providers.injury_provider import InjuryProvider
 from app.services.base.football_client import FootballAPIClient
 
-router = APIRouter(prefix="/matches", tags=["matches"])
+router = APIRouter(
+    prefix="/matches",
+    tags=["matches"],
+    dependencies=[Depends(provider_request_context_dependency)],
+)
 league_structure_resolver = LeagueStructureResolver()
 logger = logging.getLogger(__name__)
 
@@ -427,7 +435,10 @@ async def heartbeat_match(
 @router.post(
     "/{match_id}/sync/injuries",
     response_model=InjurySyncResponse,
-    dependencies=[Depends(current_active_admin)],
+    dependencies=[
+        Depends(current_active_admin),
+        Depends(provider_request_context_manual_dependency),
+    ],
 )
 async def sync_match_injuries(
     match_id: int = Path(..., description="The unique local Match ID", gt=0),
@@ -538,7 +549,14 @@ async def sync_match_injuries(
     return response_payload
 
 
-@router.post("/sync/{match_id}/h2h", status_code=status.HTTP_200_OK, dependencies=[Depends(current_active_admin)])
+@router.post(
+    "/sync/{match_id}/h2h",
+    status_code=status.HTTP_200_OK,
+    dependencies=[
+        Depends(current_active_admin),
+        Depends(provider_request_context_manual_dependency),
+    ],
+)
 async def refresh_h2h_route(
     match_id: int = Path(..., gt=0),
     db: AsyncSession = Depends(get_db),
@@ -617,7 +635,14 @@ async def refresh_h2h_route(
     return result
 
 
-@router.post("/sync/{match_id}/odds", status_code=status.HTTP_200_OK, dependencies=[Depends(current_active_admin)])
+@router.post(
+    "/sync/{match_id}/odds",
+    status_code=status.HTTP_200_OK,
+    dependencies=[
+        Depends(current_active_admin),
+        Depends(provider_request_context_manual_dependency),
+    ],
+)
 async def sync_match_odds_route(
     match_id: int = Path(..., gt=0),
     db: AsyncSession = Depends(get_db),
@@ -991,7 +1016,14 @@ async def sync_match_odds_route(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result)
     raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=result)
 
-@router.post("/sync/{match_id}/lineup", status_code=status.HTTP_200_OK, dependencies=[Depends(current_active_admin)])
+@router.post(
+    "/sync/{match_id}/lineup",
+    status_code=status.HTTP_200_OK,
+    dependencies=[
+        Depends(current_active_admin),
+        Depends(provider_request_context_manual_dependency),
+    ],
+)
 async def sync_match_lineup_route(
     match_id: int = Path(..., gt=0),
     db: AsyncSession = Depends(get_db)
@@ -1022,7 +1054,14 @@ async def sync_match_lineup_route(
     return result
 
 
-@router.post("/sync/{match_id}/events", status_code=status.HTTP_200_OK, dependencies=[Depends(current_active_admin)])
+@router.post(
+    "/sync/{match_id}/events",
+    status_code=status.HTTP_200_OK,
+    dependencies=[
+        Depends(current_active_admin),
+        Depends(provider_request_context_manual_dependency),
+    ],
+)
 async def sync_match_events(
     match_id: int = Path(..., gt=0),
     operation: Literal["HISTORICAL_BACKFILL"] = Query(...),
@@ -1089,7 +1128,14 @@ async def sync_match_events(
     return result
 
 
-@router.post("/sync/{match_id}/statistics", status_code=status.HTTP_200_OK, dependencies=[Depends(current_active_admin)])
+@router.post(
+    "/sync/{match_id}/statistics",
+    status_code=status.HTTP_200_OK,
+    dependencies=[
+        Depends(current_active_admin),
+        Depends(provider_request_context_manual_dependency),
+    ],
+)
 async def sync_match_statistics_route(
     match_id: int = Path(..., gt=0),
     db: AsyncSession = Depends(get_db)
@@ -1119,7 +1165,14 @@ async def sync_match_statistics_route(
     return result
 
 
-@router.post("/sync/season", status_code=status.HTTP_200_OK, dependencies=[Depends(current_active_admin)])
+@router.post(
+    "/sync/season",
+    status_code=status.HTTP_200_OK,
+    dependencies=[
+        Depends(current_active_admin),
+        Depends(provider_request_context_manual_dependency),
+    ],
+)
 async def sync_full_season(
     league_id: int = Query(39, description="The league ID to sync"),
     season: int = Query(2026, description="The season year"),
@@ -1160,7 +1213,14 @@ async def sync_full_season(
     return result
 
 
-@router.post("/sync/{date_val}", status_code=status.HTTP_200_OK, dependencies=[Depends(current_active_admin)])
+@router.post(
+    "/sync/{date_val}",
+    status_code=status.HTTP_200_OK,
+    dependencies=[
+        Depends(current_active_admin),
+        Depends(provider_request_context_manual_dependency),
+    ],
+)
 async def sync_daily_matches(
     date_val: date = Path(..., description="The date to sync (YYYY-MM-DD)"),
     db: AsyncSession = Depends(get_db)

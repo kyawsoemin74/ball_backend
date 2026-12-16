@@ -88,11 +88,24 @@ class TeamSquadSyncStateRepository:
         attempted_at: datetime,
         completed_at: datetime,
         player_count: int,
+        snapshot_digest: str | None = None,
+        snapshot_digest_version: int | None = None,
+        advance_generation: bool = True,
     ) -> TeamSquadSyncState:
         if outcome not in {"SUCCESS_COMPLETE", "SUCCESS_EMPTY"}:
             raise ValueError("Only complete Squad snapshots may advance generation")
         state = await self.get_or_create_for_update(db, team_id)
-        state.successful_generation += 1
+        if snapshot_digest is not None:
+            if (
+                getattr(state, "last_accepted_snapshot_digest", None) == snapshot_digest
+                and getattr(state, "snapshot_digest_version", None) == snapshot_digest_version
+            ):
+                advance_generation = False
+        if advance_generation:
+            state.successful_generation += 1
+        if snapshot_digest is not None:
+            state.last_accepted_snapshot_digest = snapshot_digest
+            state.snapshot_digest_version = snapshot_digest_version
         state.last_attempted_at = attempted_at
         state.last_attempt_outcome = outcome
         state.last_complete_at = completed_at

@@ -53,14 +53,38 @@ class FakeMembershipRepository:
         )
         return row if row and row.team_id == team_id else None
 
-    async def initialize_unobserved_memberships(
-        self, _db, *, team_id, provider, generation
+    async def get_current_membership_player_ids_for_team(
+        self, _db, *, team_id, provider
     ):
+        return [
+            row.player_id
+            for row in self.rows.values()
+            if row.team_id == team_id and row.provider == provider and row.is_current
+        ]
+
+    async def get_current_memberships_for_team(
+        self, _db, *, team_id, provider, player_ids=None
+    ):
+        player_ids = None if player_ids is None else set(player_ids)
+        return [
+            row
+            for row in self.rows.values()
+            if row.team_id == team_id
+            and row.provider == provider
+            and row.is_current
+            and (player_ids is None or row.player_id in player_ids)
+        ]
+
+    async def initialize_unobserved_memberships(
+        self, _db, *, team_id, provider, generation, player_ids
+    ):
+        player_ids = set(player_ids)
         for row in self.rows.values():
             if (
                 row.team_id == team_id
                 and row.provider == provider
                 and row.is_current
+                and row.player_id in player_ids
                 and row.last_seen_generation is None
             ):
                 row.last_seen_generation = generation
@@ -105,14 +129,19 @@ class FakeMembershipRepository:
         provider,
         generation,
         closed_at,
+        locked_player_ids,
         excluded_player_ids=None,
     ):
+        locked_player_ids = set(locked_player_ids)
+        excluded_player_ids = set(excluded_player_ids or ())
         closed = 0
         for row in self.rows.values():
             if (
                 row.team_id == team_id
                 and row.provider == provider
                 and row.is_current
+                and row.player_id in locked_player_ids
+                and row.player_id not in excluded_player_ids
                 and row.last_seen_generation <= generation - 2
             ):
                 row.is_current = False
@@ -122,7 +151,9 @@ class FakeMembershipRepository:
         return closed
 
 
-def _lock_membership_service(monkeypatch, membership_repository):
+def _lock_membership_service(
+    monkeypatch, membership_repository, evidence_repository=None
+):
     monkeypatch.setattr(
         membership_module,
         "acquire_resource_lock",
@@ -136,7 +167,134 @@ def _lock_membership_service(monkeypatch, membership_repository):
     return PlayerTeamMembershipService(
         team_repository=FakeTeamRepository(),
         membership_repository=membership_repository,
+        evidence_repository=evidence_repository,
     )
+
+
+class FakeEvidenceRepository:
+    def __init__(self, evidence=None):
+        self.evidence = evidence
+        self.expiry_calls = []
+
+    async def expire_due(self, _db, *, now, player_ids):
+        self.expiry_calls.append((now, list(player_ids)))
+        return 0
+
+    async def get_pending(self, _db, *, provider, player_id):
+        return self.evidence if self.evidence and self.evidence.status == "PENDING" else None
+
+    async def create_pending(self, _db, **values):
+        self.evidence = SimpleNamespace(
+            transfer_id=1,
+            status="PENDING",
+            **values,
+        )
+        return self.evidence
+
+    async def cancel_reappearance(self, _db, *, evidence, observed_at, reason=None):
+        evidence.status = "CANCELLED"
+        evidence.cancelled_at = observed_at
+        evidence.cancellation_reason = reason or "PLAYER_REAPPEARED_IN_TEAM_A"
+        return True
+
+
+@pytest.mark.asyncio
+async def test_nonadvancing_present_player_reconciles_without_moving_membership(monkeypatch):
+    repository = FakeMembershipRepository()
+    repository.rows[17] = SimpleNamespace(
+        player_id=17,
+        team_id=8,
+        provider="api-football",
+        is_current=True,
+        last_seen_generation=1,
+    )
+    evidence = FakeEvidenceRepository()
+    service = _lock_membership_service(monkeypatch, repository, evidence)
+    observed_at = datetime.now(timezone.utc)
+
+    result = await service.record_complete_squad(
+        object(),
+        team_id=7,
+        provider_team_id="700",
+        players=[{"player_id": 17, "provider_id": "71"}],
+        generation=1,
+        observed_at=observed_at,
+        advance_omission_evidence=False,
+    )
+
+    assert result["created"] == result["updated"] == result["closed"] == 0
+    assert repository.rows[17].is_current is True
+    assert repository.rows[17].team_id == 8
+    assert evidence.evidence.status == "PENDING"
+    assert evidence.evidence.old_team_id == 8
+    assert evidence.evidence.new_team_id == 7
+    assert evidence.expiry_calls == [(observed_at, [17])]
+
+
+@pytest.mark.asyncio
+async def test_nonadvancing_team_a_reappearance_cancels_pending_evidence(monkeypatch):
+    repository = FakeMembershipRepository()
+    repository.rows[17] = SimpleNamespace(
+        player_id=17,
+        team_id=7,
+        provider="api-football",
+        is_current=True,
+        last_seen_generation=1,
+        shirt_number=8,
+    )
+    pending = SimpleNamespace(
+        transfer_id=1,
+        status="PENDING",
+        old_team_id=7,
+        new_team_id=8,
+        expires_at=None,
+    )
+    evidence = FakeEvidenceRepository(pending)
+    service = _lock_membership_service(monkeypatch, repository, evidence)
+
+    await service.record_complete_squad(
+        object(),
+        team_id=7,
+        provider_team_id="700",
+        players=[{"player_id": 17, "provider_id": "71", "shirt_number": 9}],
+        generation=1,
+        observed_at=datetime.now(timezone.utc),
+        advance_omission_evidence=False,
+    )
+
+    assert repository.rows[17].is_current is True
+    assert repository.rows[17].team_id == 7
+    assert repository.rows[17].shirt_number == 9
+    assert evidence.evidence.status == "CANCELLED"
+    assert evidence.evidence.cancellation_reason == "PLAYER_REAPPEARED_IN_TEAM_A"
+
+
+@pytest.mark.asyncio
+async def test_generic_upsert_rejects_cross_team_current_membership(monkeypatch):
+    repository = FakeMembershipRepository()
+    repository.rows[17] = SimpleNamespace(
+        player_id=17,
+        team_id=8,
+        provider="api-football",
+        is_current=True,
+    )
+    service = _lock_membership_service(monkeypatch, repository)
+
+    with pytest.raises(PlayerMembershipIdentityConflict):
+        await service._upsert_present_membership(
+            object(),
+            team_id=7,
+            provider_team_id="700",
+            player_id=17,
+            shirt_number=None,
+            generation=2,
+            observed_at=datetime.now(timezone.utc),
+            provider="api-football",
+        )
+
+    assert repository.rows[17].is_current is True
+    assert repository.rows[17].team_id == 8
+
 
 
 @pytest.mark.asyncio
@@ -222,11 +380,18 @@ async def test_player_observed_at_another_team_is_identity_conflict(monkeypatch)
 
 class FakeStateRepository:
     def __init__(self, generation=0):
-        self.state = SimpleNamespace(successful_generation=generation)
+        self.state = SimpleNamespace(
+            successful_generation=generation,
+            last_accepted_snapshot_digest=None,
+            snapshot_digest_version=None,
+        )
         self.attempts = []
         self.successes = []
 
     async def get_by_team_id(self, _db, _team_id):
+        return self.state
+
+    async def get_or_create_for_update(self, _db, _team_id):
         return self.state
 
     async def record_attempt(self, _db, **values):
@@ -235,7 +400,10 @@ class FakeStateRepository:
 
     async def record_success(self, _db, **values):
         self.successes.append(values)
-        self.state.successful_generation += 1
+        if values.get("advance_generation", True):
+            self.state.successful_generation += 1
+        self.state.last_accepted_snapshot_digest = values.get("snapshot_digest")
+        self.state.snapshot_digest_version = values.get("snapshot_digest_version")
         return self.state
 
 
@@ -304,27 +472,36 @@ async def test_non_complete_snapshot_does_not_touch_memberships(outcome):
 
 
 @pytest.mark.asyncio
-async def test_empty_snapshot_advances_generation_and_reconciles_membership():
+async def test_empty_snapshot_bootstraps_existing_generation_without_increment():
     class MembershipService:
+        calls = []
+
         async def record_complete_squad(self, _db, **kwargs):
             assert kwargs["players"] == []
+            self.calls.append(kwargs)
             return {"created": 0, "updated": 0, "closed": 0}
 
     states = FakeStateRepository(generation=2)
+    membership = MembershipService()
     service = _sync_service(
         {
             "outcome": "SUCCESS_EMPTY",
             "team_provider_id": "700",
             "players": [],
         },
-        MembershipService(),
+        membership,
         states,
     )
 
     result = await service.sync_team_squad(FakeSession(), 7)
 
     assert result["outcome"] == "SUCCESS_EMPTY"
-    assert result["generation"] == 3
+    assert result["generation"] == 2
+    assert states.state.successful_generation == 2
+    assert states.state.last_accepted_snapshot_digest is not None
+    assert states.state.snapshot_digest_version == 1
+    assert states.successes[-1]["advance_generation"] is False
+    assert membership.calls[-1]["advance_omission_evidence"] is False
     assert states.successes[-1]["player_count"] == 0
 
 
@@ -356,7 +533,7 @@ async def test_identity_conflict_rolls_back_snapshot_and_does_not_advance_genera
 
 
 @pytest.mark.asyncio
-async def test_partial_between_complete_snapshots_does_not_advance_generation():
+async def test_partial_does_not_interrupt_repeated_empty_generation():
     class MembershipService:
         generations = []
 
@@ -387,5 +564,62 @@ async def test_partial_between_complete_snapshots_does_not_advance_generation():
 
     assert first["generation"] == 1
     assert partial["outcome"] == "PARTIAL"
-    assert second["generation"] == 2
-    assert membership.generations == [1, 2]
+    assert second["generation"] == 1
+    assert membership.generations == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_identical_complete_snapshot_does_not_advance_generation():
+    class MembershipService:
+        calls = []
+
+        async def record_complete_squad(self, _db, **kwargs):
+            self.calls.append(kwargs)
+            return {"created": 0, "updated": 1, "closed": 0}
+
+    states = FakeStateRepository(generation=0)
+    membership = MembershipService()
+    snapshot = {
+        "outcome": "SUCCESS_COMPLETE",
+        "team_provider_id": "700",
+        "players": [
+            {"id": 72, "name": "Player Two", "photo": "old"},
+        ],
+    }
+    service = _sync_service(snapshot, membership, states)
+
+    first = await service.sync_team_squad(FakeSession(), 7)
+    service.player_provider.result = {
+        "outcome": "SUCCESS_COMPLETE",
+        "team_provider_id": "700",
+        "players": [
+            {"id": 72, "name": "Player Two", "photo": "new"},
+        ],
+    }
+    second = await service.sync_team_squad(FakeSession(), 7)
+
+    assert first["generation"] == 1
+    assert second["generation"] == 1
+    assert states.state.successful_generation == 1
+    assert len(states.successes) == 2
+    assert states.successes[1]["advance_generation"] is False
+    assert membership.calls[1]["advance_omission_evidence"] is False
+
+
+def test_squad_snapshot_digest_is_order_and_profile_independent():
+    normalized_players = [
+        {"provider_id": "72", "name": "Player Two", "photo": "old"},
+        {"provider_id": "71", "name": "Player One", "photo": "old"},
+    ]
+    reordered = [
+        {"provider_id": "71", "name": "Player One", "photo": "new"},
+        {"provider_id": "72", "name": "Player Two", "photo": "new"},
+    ]
+
+    assert PlayerSyncService.build_squad_snapshot_digest(
+        "700",
+        normalized_players,
+    ) == PlayerSyncService.build_squad_snapshot_digest(
+        "700",
+        reordered,
+    )

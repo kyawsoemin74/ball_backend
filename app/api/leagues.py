@@ -4,7 +4,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import logging
 from typing import List, Dict, Any
 
-from app.api.deps import current_active_admin
+from app.api.deps import (
+    current_active_admin,
+    provider_request_context_dependency,
+    provider_request_context_manual_dependency,
+)
 from app.cache import cache_get_json, cache_set_json, make_cache_key
 from app.core.config import settings
 from app.db import get_db
@@ -18,7 +22,9 @@ from app.services.resource_lock import run_with_resource_lock
 from app.services.league_grouping_service import LeagueGroupingService
 from app.services.league_read_service import LeagueReadService
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[Depends(provider_request_context_dependency)],
+)
 logger = logging.getLogger(__name__)
 
 
@@ -137,7 +143,14 @@ async def get_league_standings(
         raise HTTPException(status_code=404, detail="Standings not found")
     return result
 
-@router.post("/sync", status_code=status.HTTP_200_OK, dependencies=[Depends(current_active_admin)])
+@router.post(
+    "/sync",
+    status_code=status.HTTP_200_OK,
+    dependencies=[
+        Depends(current_active_admin),
+        Depends(provider_request_context_manual_dependency),
+    ],
+)
 async def sync_all_leagues(
     db: AsyncSession = Depends(get_db)
 ) -> Dict[str, Any]:
@@ -160,7 +173,14 @@ async def sync_all_leagues(
     return result
 
 
-@router.post("/sync/standings/{league_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(current_active_admin)])
+@router.post(
+    "/sync/standings/{league_id}",
+    status_code=status.HTTP_200_OK,
+    dependencies=[
+        Depends(current_active_admin),
+        Depends(provider_request_context_manual_dependency),
+    ],
+)
 async def sync_league_standings(
     league_id: int = Path(..., gt=0),
     season: int = Query(2023, gt=0, description="The season year"),
