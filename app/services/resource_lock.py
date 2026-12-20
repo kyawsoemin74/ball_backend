@@ -2,14 +2,13 @@ import logging
 from dataclasses import dataclass
 from collections.abc import Awaitable, Callable
 
-from sqlalchemy import text
+from app.db.resource_lock import (
+    acquire_blocking_transaction_lock,
+    build_resource_identity as _build_resource_identity,
+    try_acquire_transaction_lock,
+)
 
 logger = logging.getLogger(__name__)
-
-
-_RESOURCE_PREFIX = "fover:sync"
-_ADVISORY_LOCK_SQL = "SELECT pg_try_advisory_xact_lock(hashtextextended(:lock_identity, 0))"
-_BLOCKING_ADVISORY_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:lock_identity, 0))"
 
 
 class ResourceLockAcquisitionError(RuntimeError):
@@ -27,11 +26,7 @@ class ResourceLockHandle:
 
 def build_resource_identity(resource_type: str, resource_identity: object) -> str:
     """Build the normalized, namespaced identity used by every sync actor."""
-    normalized_type = str(resource_type).strip().casefold()
-    normalized_identity = str(resource_identity).strip().casefold()
-    if not normalized_type or not normalized_identity:
-        raise ValueError("resource type and identity are required")
-    return f"{_RESOURCE_PREFIX}:{normalized_type}:{normalized_identity}"
+    return _build_resource_identity(resource_type, resource_identity)
 
 
 def resource_lock_identity(resource_type: str, resource_identity: object) -> str:
@@ -53,23 +48,14 @@ async def acquire_resource_lock(
             raise TypeError("database session does not provide execute()")
         logger.info("RESOURCE_LOCK_ACQUIRE_ATTEMPT lock_identity=%s", lock_key)
         if blocking:
-            await db.execute(
-                text(_BLOCKING_ADVISORY_LOCK_SQL),
-                {"lock_identity": lock_key},
-            )
+            await acquire_blocking_transaction_lock(db, lock_key)
             logger.info("RESOURCE_LOCK_ACQUIRED lock_identity=%s", lock_key)
             return ResourceLockHandle(db=db, lock_key=lock_key)
 
-        result = await db.execute(
-            text(_ADVISORY_LOCK_SQL),
-            {"lock_identity": lock_key},
-        )
-        acquired = result.scalar_one()
-        if acquired is False:
+        acquired = await try_acquire_transaction_lock(db, lock_key)
+        if not acquired:
             logger.info("RESOURCE_LOCK_CONFLICT lock_identity=%s", lock_key)
             return None
-        if acquired is not True:
-            raise TypeError("advisory lock query returned a non-boolean result")
         logger.info("RESOURCE_LOCK_ACQUIRED lock_identity=%s", lock_key)
         return ResourceLockHandle(db=db, lock_key=lock_key)
     except Exception as exc:

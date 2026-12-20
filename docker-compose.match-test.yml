@@ -1,16 +1,21 @@
-name: fover_match_test
-
 services:
   postgres:
     image: postgres:15-alpine
     environment:
-      POSTGRES_DB: fover_match_test
-      POSTGRES_USER: fover_match_test
-      POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:?TEST_POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${FOVER_EVENT_TEST_DB_NAME:?FOVER_EVENT_TEST_DB_NAME is required}
+      POSTGRES_USER: ${FOVER_EVENT_TEST_BOOTSTRAP_ROLE:?FOVER_EVENT_TEST_BOOTSTRAP_ROLE is required}
+      POSTGRES_PASSWORD: ${FOVER_EVENT_TEST_BOOTSTRAP_PASSWORD:?FOVER_EVENT_TEST_BOOTSTRAP_PASSWORD is required}
+      FOVER_EVENT_TEST_RUN_ID: ${FOVER_EVENT_TEST_RUN_ID:?FOVER_EVENT_TEST_RUN_ID is required}
+      FOVER_EVENT_TEST_SENTINEL: ${FOVER_EVENT_TEST_SENTINEL:?FOVER_EVENT_TEST_SENTINEL is required}
+      FOVER_EVENT_TEST_MIGRATION_ROLE: ${FOVER_EVENT_TEST_MIGRATION_ROLE:?FOVER_EVENT_TEST_MIGRATION_ROLE is required}
+      FOVER_EVENT_TEST_MIGRATION_PASSWORD: ${FOVER_EVENT_TEST_MIGRATION_PASSWORD:?FOVER_EVENT_TEST_MIGRATION_PASSWORD is required}
+      FOVER_EVENT_TEST_APP_ROLE: ${FOVER_EVENT_TEST_APP_ROLE:?FOVER_EVENT_TEST_APP_ROLE is required}
+      FOVER_EVENT_TEST_APP_PASSWORD: ${FOVER_EVENT_TEST_APP_PASSWORD:?FOVER_EVENT_TEST_APP_PASSWORD is required}
     ports:
-      - "127.0.0.1:55432:5432"
+      - "127.0.0.1:${FOVER_EVENT_TEST_PG_PORT:?FOVER_EVENT_TEST_PG_PORT is required}:5432"
     volumes:
       - test_pg_data:/var/lib/postgresql/data
+      - ${FOVER_EVENT_TEST_INIT_SQL:?FOVER_EVENT_TEST_INIT_SQL is required}:/docker-entrypoint-initdb.d/10-isolated-test-roles.sql:ro
     networks:
       - test_network
     healthcheck:
@@ -23,7 +28,7 @@ services:
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
-      - "127.0.0.1:56379:6379"
+      - "127.0.0.1:${FOVER_EVENT_TEST_REDIS_PORT:?FOVER_EVENT_TEST_REDIS_PORT is required}:6379"
     tmpfs:
       - /data
     networks:
@@ -36,8 +41,6 @@ services:
 
 volumes:
   test_pg_data:
-    name: fover_match_test_postgres_data
 
 networks:
   test_network:
-    name: fover_match_test_network

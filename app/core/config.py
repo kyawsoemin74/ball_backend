@@ -1,14 +1,19 @@
+import os
 from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
+
 
 class Settings(BaseSettings):
     """
     Application settings loaded from environment variables.
     Uses pydantic-settings for robust configuration management.
     """
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=None if os.getenv("APP_ENV", "").lower() == "test" else ".env",
+        extra="ignore",
+    )
 
     APP_ENV: str = "development"
     CORS_ORIGINS: str = "http://localhost:3000"

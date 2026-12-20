@@ -8,7 +8,10 @@ from app.models.match import Match
 from app.providers.event_provider import EventProvider
 from app.repositories.event_repository import EventRepository
 from app.repositories.player_repository import PlayerRepository
-from app.repositories.team_repository import TeamRepository
+from app.repositories.team_repository import (
+    AmbiguousProviderIdentityError,
+    TeamRepository,
+)
 from app.services.player_identity_resolution_service import PlayerIdentityResolutionService
 from app.services.player_sync_service import PlayerSyncService
 from app.monitoring import observe_sync
@@ -120,6 +123,8 @@ class EventSyncService:
                 return None, "malformed_event"
             if isinstance(team_id, bool) or not isinstance(team_id, int):
                 return None, "malformed_event"
+            if team_id <= 0:
+                return None, "malformed_event"
             if not isinstance(event_type, str) or not event_type.strip():
                 return None, "malformed_event"
 
@@ -151,19 +156,17 @@ class EventSyncService:
 
         return events, None
 
-    async def _get_match_team_ids(
+    async def _get_match_context(
         self,
         db: AsyncSession,
         match_id: int,
-    ) -> tuple[int | None, int | None] | None:
+    ) -> Match | None:
         result = await db.execute(
-            select(Match).where(Match.local_match_id == match_id)
+            select(Match)
+            .where(Match.local_match_id == match_id)
+            .with_for_update(read=True)
         )
-        match = result.scalar_one_or_none()
-        if match is None:
-            return None
-
-        return match.home_team_id, match.away_team_id
+        return result.scalar_one_or_none()
 
     @observe_sync("events")
     async def refresh_match_events(
@@ -174,7 +177,27 @@ class EventSyncService:
     ) -> Dict[str, Any]:
         logger.info("FINAL_EVENT_SYNC_START", extra={"match_id": match_id})
 
-        provider_fixture_id = match_id if provider_fixture_id is None else provider_fixture_id
+        match = await self._get_match_context(db, match_id)
+        if match is None:
+            logger.warning(
+                "EVENT_SYNC_FAILED",
+                extra={"match_id": match_id, "reason": "match_not_found"},
+            )
+            return {"success": False, "message": "Match not found"}
+
+        provider_fixture_id = (
+            match.provider_fixture_id
+            if provider_fixture_id is None
+            else provider_fixture_id
+        )
+        if (
+            match.provider != "api-football"
+            or isinstance(match.provider_fixture_id, bool)
+            or not isinstance(match.provider_fixture_id, int)
+            or match.provider_fixture_id != provider_fixture_id
+        ):
+            return {"success": False, "message": "MATCH_PROVIDER_IDENTITY_CHANGED"}
+
         result = await self.event_provider.get_match_events(provider_fixture_id)
         api_events, validation_error = self._validate_event_response(result)
         if validation_error is not None:
@@ -184,32 +207,35 @@ class EventSyncService:
             )
             return {"success": False, "message": validation_error}
 
-        match_team_ids = await self._get_match_team_ids(db, match_id)
-        if match_team_ids is None:
-            logger.warning(
-                "EVENT_SYNC_FAILED",
-                extra={"match_id": match_id, "reason": "match_not_found"},
-            )
-            return {"success": False, "message": "Match not found"}
-
-        home_team_id, away_team_id = match_team_ids
-        resolved_events: list[dict] = []
-        for event in api_events or []:
-            provider_team_id = event["team"]["id"]
-            team = await self.team_repository.find_by_provider_identity(
-                db,
-                "api-football",
-                provider_team_id,
-            )
+        home_team_id, away_team_id = match.home_team_id, match.away_team_id
+        provider_team_ids = list(dict.fromkeys(event["team"]["id"] for event in api_events))
+        initial_teams = {}
+        for provider_team_id in provider_team_ids:
+            try:
+                team = await self.team_repository.find_by_provider_identity(
+                    db,
+                    "api-football",
+                    str(provider_team_id),
+                )
+            except AmbiguousProviderIdentityError:
+                logger.warning(
+                    "TEAM_IDENTITY_AMBIGUOUS",
+                    extra={"match_id": match_id, "provider_team_id": provider_team_id},
+                )
+                return {"success": False, "message": "TEAM_IDENTITY_AMBIGUOUS"}
             if team is None:
                 logger.warning(
                     "TEAM_IDENTITY_MISSING",
                     extra={"match_id": match_id, "provider_team_id": provider_team_id},
                 )
                 return {"success": False, "message": "TEAM_IDENTITY_MISSING"}
-
-            canonical_team_id = int(team.team_id)
-            if canonical_team_id not in (home_team_id, away_team_id):
+            canonical_team_id = team.team_id
+            if (
+                isinstance(canonical_team_id, bool)
+                or not isinstance(canonical_team_id, int)
+                or canonical_team_id <= 0
+                or canonical_team_id not in (home_team_id, away_team_id)
+            ):
                 logger.warning(
                     "EVENT_TEAM_IDENTITY_MISMATCH",
                     extra={
@@ -221,25 +247,61 @@ class EventSyncService:
                     },
                 )
                 return {"success": False, "message": "EVENT_TEAM_IDENTITY_MISMATCH"}
+            initial_teams[provider_team_id] = team
 
-            resolved_player_id, provider_player_id, resolved_assist_id, provider_assist_id = (
-                await self._resolve_event_identities(db, event)
-            )
+        locked_teams = await self.team_repository.lock_teams_by_ids(
+            db,
+            sorted({team.team_id for team in initial_teams.values()}),
+        )
+        locked_team_ids = {team.team_id for team in locked_teams}
+        if locked_team_ids != {team.team_id for team in initial_teams.values()}:
+            return {"success": False, "message": "TEAM_IDENTITY_CHANGED"}
+
+        canonical_team_ids = {}
+        for provider_team_id, initial_team in initial_teams.items():
+            try:
+                team = await self.team_repository.find_by_provider_identity(
+                    db,
+                    "api-football",
+                    str(provider_team_id),
+                )
+            except AmbiguousProviderIdentityError:
+                return {"success": False, "message": "TEAM_IDENTITY_AMBIGUOUS"}
+            if team is None or team.team_id != initial_team.team_id:
+                return {"success": False, "message": "TEAM_IDENTITY_CHANGED"}
+            canonical_team_ids[provider_team_id] = team.team_id
+
+        normalized_events: list[dict] = []
+        for event in api_events:
+            provider_team_id = event["team"]["id"]
+            canonical_team_id = canonical_team_ids[provider_team_id]
             normalized_event = dict(event)
             normalized_event["team"] = {
                 **event["team"],
                 "id": canonical_team_id,
             }
             normalized_event["canonical_team_id"] = canonical_team_id
-            normalized_event["resolved_player_id"] = resolved_player_id
-            normalized_event["player_id"] = resolved_player_id
-            normalized_event["provider_player_id"] = provider_player_id
-            normalized_event["resolved_assist_id"] = resolved_assist_id
-            normalized_event["provider_assist_id"] = provider_assist_id
-            resolved_events.append(normalized_event)
+            normalized_events.append(normalized_event)
 
-        await self.event_repository.replace_match_events(db, match_id, resolved_events)
-        await db.flush()
+        resolved_events: list[dict] = []
+        async with db.begin_nested():
+            for event in normalized_events:
+                (
+                    resolved_player_id,
+                    provider_player_id,
+                    resolved_assist_id,
+                    provider_assist_id,
+                ) = await self._resolve_event_identities(db, event)
+                normalized_event = dict(event)
+                normalized_event["resolved_player_id"] = resolved_player_id
+                normalized_event["player_id"] = resolved_player_id
+                normalized_event["provider_player_id"] = provider_player_id
+                normalized_event["resolved_assist_id"] = resolved_assist_id
+                normalized_event["provider_assist_id"] = provider_assist_id
+                resolved_events.append(normalized_event)
+
+            await self.event_repository.replace_match_events(db, match_id, resolved_events)
+            await db.flush()
 
         logger.info("FINAL_EVENT_SYNC_COMPLETE", extra={"match_id": match_id, "count": len(api_events)})
         return {"success": True, "count": len(api_events), "api_events": resolved_events}

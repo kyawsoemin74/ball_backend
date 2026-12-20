@@ -7,8 +7,25 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 # ============================================================================
 # Database Configuration - Single Source of Truth
 # ============================================================================
-# Use environment variable if set otherwise fallback to localhost default
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://fover_user:242374@localhost:5432/fover_db")
+if os.getenv("APP_ENV", "").lower() == "test":
+    migration_mode = os.getenv("FOVER_EVENT_TEST_MIGRATION_MODE") == "1"
+    dedicated_name = (
+        "FOVER_EVENT_TEST_MIGRATION_DATABASE_URL"
+        if migration_mode
+        else "FOVER_EVENT_TEST_DATABASE_URL"
+    )
+    dedicated_url = os.getenv(dedicated_name)
+    if not dedicated_url:
+        raise RuntimeError(f"{dedicated_name} is required when APP_ENV=test")
+    generic_url = os.getenv("DATABASE_URL")
+    if generic_url is not None and generic_url != dedicated_url:
+        raise RuntimeError("DATABASE_URL must equal the explicitly selected isolated test URL")
+    DATABASE_URL = dedicated_url
+else:
+    DATABASE_URL = os.getenv(
+        "DATABASE_URL",
+        "postgresql://fover_user:242374@localhost:5432/fover_db",
+    )
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+asyncpg://", 1)
 elif DATABASE_URL.startswith("postgresql://"):

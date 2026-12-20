@@ -111,6 +111,21 @@ class TeamRepository:
             )
         return rows[0] if rows else None
 
+    async def lock_teams_by_ids(
+        self,
+        db: AsyncSession,
+        team_ids: list[int],
+    ) -> list[Team]:
+        if not team_ids:
+            return []
+        result = await db.execute(
+            select(Team)
+            .where(Team.team_id.in_(sorted(set(team_ids))))
+            .order_by(Team.team_id.asc())
+            .with_for_update(read=True)
+        )
+        return list(result.scalars().all())
+
     async def get_null_provider_api_football_teams(self, db: AsyncSession) -> list[Team]:
         result = await db.execute(
             select(Team)
